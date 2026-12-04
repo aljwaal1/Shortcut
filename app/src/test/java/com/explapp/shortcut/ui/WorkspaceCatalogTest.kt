@@ -28,4 +28,13 @@ class WorkspaceCatalogTest {
         assertEquals(routine, CommandSearch.filter(items, "ارسال التقرير").single())
         assertEquals(template, CommandSearch.filter(items, "Shift reminder").single())
     }
+    @Test fun realTemplatesAreSearchableInBothLanguages() {
+        val ar = WorkspaceCatalog.templatePresets(true) + WorkspaceCatalog.starterTemplates(true)
+        val en = WorkspaceCatalog.templatePresets(false) + WorkspaceCatalog.starterTemplates(false)
+        assertTrue(TemplateToolPresets.entries.isNotEmpty())
+        assertEquals(TemplateToolPresets.entries.map { "preset:${it.id}" }, ar.filter { it.id.startsWith("preset:") }.map { it.id })
+        assertEquals(ar.map { it.id }, en.map { it.id })
+        assertEquals("starter:whatsapp", CommandSearch.filter(ar, "جدولة واتساب").first().id)
+        assertEquals("starter:telegram", CommandSearch.filter(en, "Schedule Telegram").first().id)
+    }
 }

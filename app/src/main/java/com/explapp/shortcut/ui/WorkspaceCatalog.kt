@@ -14,6 +14,10 @@ enum class WorkspaceGroup(val ar: String, val en: String, val detailsAr: String,
     UTILITIES("الأدوات الإضافية", "More utilities", "الحافظة وQR وأدوات الجهاز", "Clipboard, QR and device utilities");
 
     fun title(arabic: Boolean) = if (arabic) ar else en
+    fun detail(arabic: Boolean) = if (arabic) detailsAr else detailsEn
+}
+
+object WorkspaceCatalog {
     fun templatePresets(ar: Boolean): List<CommandItem> = TemplateToolPresets.entries.map { preset ->
         CommandItem("preset:${preset.id}", if (ar) preset.titleAr else preset.titleEn,
             listOf(preset.titleAr, preset.titleEn, preset.descriptionAr, preset.descriptionEn), CommandKind.TEMPLATE)
@@ -29,10 +33,6 @@ enum class WorkspaceGroup(val ar: String, val en: String, val detailsAr: String,
         if (ar) item else item.copy(label = item.keywords.first(), keywords = item.keywords + item.label)
     }
 
-    fun detail(arabic: Boolean) = if (arabic) detailsAr else detailsEn
-}
-
-object WorkspaceCatalog {
     fun group(id: ToolId): WorkspaceGroup = when (id) {
         ToolId.IMAGES_TO_PDF, ToolId.PDF_TEXT, ToolId.PDF_SPLIT, ToolId.PDF_MERGE, ToolId.PDF_COMPRESS, ToolId.ZIP_FILES, ToolId.UNZIP_FILES,
         ToolId.URL_TO_PDF, ToolId.MULTI_URL_TO_PDF, ToolId.DOCUMENT_SCANNER -> WorkspaceGroup.FILES
