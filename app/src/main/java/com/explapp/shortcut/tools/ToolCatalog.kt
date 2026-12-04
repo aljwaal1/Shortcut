@@ -39,6 +39,9 @@ enum class ToolId {
     DOCUMENT_SCANNER,
     ACCOUNTING_DOCUMENT_SCANNER,
     TABLE_PHOTO_EXCEL,
+    PDF_MERGE,
+    PDF_COMPRESS,
+    BANK_RECONCILIATION,
 }
 
 data class ShortcutTool(
@@ -62,6 +65,8 @@ object ToolCatalog {
         ShortcutTool(ToolId.LATEST_SCREENSHOT, ToolSection.IMAGES, "Share latest screenshot", "مشاركة آخر لقطة شاشة"),
 
         ShortcutTool(ToolId.PDF_TEXT, ToolSection.PDF_FILES, "Extract text from PDF", "استخراج النص من PDF"),
+        ShortcutTool(ToolId.PDF_MERGE, ToolSection.PDF_FILES, "Merge PDF files", "دمج ملفات PDF"),
+        ShortcutTool(ToolId.PDF_COMPRESS, ToolSection.PDF_FILES, "Compress PDF", "ضغط PDF"),
         ShortcutTool(ToolId.PDF_SPLIT, ToolSection.PDF_FILES, "Split PDF pages / chapters", "تقسيم PDF إلى صفحات أو فصول"),
         ShortcutTool(ToolId.DOCUMENT_SCANNER, ToolSection.PDF_FILES, "Document scanner", "ماسح المستندات الاحترافي"),
         ShortcutTool(ToolId.PDF_TRANSLATE_READER, ToolSection.PDF_FILES, "Translate and listen to PDF pages", "ترجمة صفحات PDF وقراءتها صوتيًا"),
@@ -77,6 +82,7 @@ object ToolCatalog {
         ShortcutTool(ToolId.SCREEN_VIDEO_RECORD, ToolSection.QUICK, "Floating screen recorder", "تسجيل فيديو الشاشة العائم"),
         ShortcutTool(ToolId.SCREENSHOT_OCR_SEARCH, ToolSection.QUICK, "Screenshot → OCR / Search", "لقطة شاشة → نص / بحث"),
         ShortcutTool(ToolId.WATER_EJECT, ToolSection.QUICK, "Water Eject", "طرد الماء"),
+        ShortcutTool(ToolId.BANK_RECONCILIATION, ToolSection.ACCOUNTING, "Bank reconciliation", "المطابقة البنكية"),
         ShortcutTool(ToolId.ACCOUNTING_CALCULATORS, ToolSection.ACCOUNTING, "Accounting calculators", "الحاسبات المحاسبية"),
         ShortcutTool(ToolId.ACCOUNTING_DOCUMENT_SCANNER, ToolSection.ACCOUNTING, "Scan invoices and documents", "تصوير الفواتير والمستندات"),
         ShortcutTool(ToolId.TABLE_PHOTO_EXCEL, ToolSection.ACCOUNTING, "Photo table to Excel", "تصوير جدول إلى Excel"),

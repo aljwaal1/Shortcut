@@ -32,7 +32,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.explapp.shortcut.automation.routines.RoutineDispatcher
 import com.explapp.shortcut.automation.routines.RoutineStore
 import com.explapp.shortcut.automation.routines.RoutineTemplateCatalog
 import com.explapp.shortcut.data.MessageStore
@@ -44,6 +43,7 @@ import com.explapp.shortcut.tools.ToolPreferencesStore
 import com.explapp.shortcut.ui.MyAutomationsActivity
 import com.explapp.shortcut.ui.ScheduledTasksManagerActivity
 import com.explapp.shortcut.ui.ShortcutTheme
+import com.explapp.shortcut.ui.WorkspaceCatalog
 
 class CommandPaletteActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -57,7 +57,7 @@ private fun CommandPaletteScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val ar = LocalConfiguration.current.locales[0].language == "ar"
     var query by remember { mutableStateOf("") }
-    val routines = remember { RoutineStore(context).load() }
+    val routines = remember { RoutineStore(context).summaries() }
     val tools = remember { ToolCatalog.all() }
     val scheduledShortcuts = remember { ShortcutStore(context).load() }
     val scheduledMessages = remember { MessageStore(context).load() }
@@ -66,11 +66,14 @@ private fun CommandPaletteScreen(onBack: () -> Unit) {
 
     val all = remember(routines, tools, scheduledShortcuts, scheduledMessages, templates, ar) {
         buildList {
-            tools.forEach { tool -> add(CommandItem("tool:${tool.id.name}", if (ar) tool.titleAr else tool.titleEn, listOf(tool.titleAr, tool.titleEn), CommandKind.TOOL)) }
-            routines.forEach { routine -> add(CommandItem("routine:${routine.id}", routine.name, listOf(routine.trigger.type.name), CommandKind.ROUTINE)) }
+            tools.forEach { tool -> add(WorkspaceCatalog.command(tool, ar)) }
+            routines.forEach { routine -> add(CommandItem("routine:${routine.id}", routine.name, listOf(routine.triggerName), CommandKind.ROUTINE)) }
             scheduledShortcuts.forEach { item -> add(CommandItem("scheduled-app:${item.id}", item.name, listOf(item.packageName), CommandKind.SCHEDULED)) }
             scheduledMessages.forEach { item -> add(CommandItem("scheduled-message:${item.id}", item.name, listOf(item.recipient, item.platform.name), CommandKind.SCHEDULED)) }
-            templates.forEachIndexed { index, item -> add(CommandItem("template:$index", item.name, listOf(item.trigger.type.name), CommandKind.TEMPLATE)) }
+            templates.forEachIndexed { index, item ->
+                add(CommandItem("template:$index", RoutineTemplateCatalog.title(item, ar),
+                    listOf(RoutineTemplateCatalog.title(item, true), RoutineTemplateCatalog.title(item, false)), CommandKind.TEMPLATE))
+            }
         }
     }
     val filtered = remember(all, query) { CommandSearch.filter(all, query) }
@@ -127,18 +130,15 @@ private fun CommandPaletteScreen(onBack: () -> Unit) {
                                 context.startActivity(ToolRouter.intent(context, id))
                             }
                         }
-                        item.id.startsWith("routine:") -> routines.firstOrNull { it.id == item.id.substringAfter(':') }
-                            ?.let { routine ->
-                                if (routine.isEnabled && routine.isValid()) {
-                                    RoutineDispatcher(context).executeAsync(routine, userInitiated = true)
-                                } else {
-                                    context.startActivity(Intent(context, MyAutomationsActivity::class.java))
-                                }
-                            }
+                        item.id.startsWith("routine:") -> context.startActivity(
+                            Intent(context, MyAutomationsActivity::class.java)
+                                .putExtra(MyAutomationsActivity.EXTRA_ROUTINE_ID, item.id.substringAfter(':')),
+                        )
                         item.id.startsWith("scheduled-") -> context.startActivity(Intent(context, ScheduledTasksManagerActivity::class.java))
                         item.id.startsWith("template:") -> context.startActivity(
                             Intent(context, MyAutomationsActivity::class.java)
-                                .putExtra(MyAutomationsActivity.EXTRA_START_MODE, MyAutomationsActivity.MODE_TEMPLATES),
+                                .putExtra(MyAutomationsActivity.EXTRA_START_MODE, MyAutomationsActivity.MODE_TEMPLATES)
+                                .putExtra(MyAutomationsActivity.EXTRA_TEMPLATE_INDEX, item.id.substringAfter(':').toIntOrNull() ?: -1),
                         )
                     }
                 },

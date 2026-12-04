@@ -7,6 +7,15 @@ class RoutineStore(context: Context) {
     private val prefs = context.getSharedPreferences("automation_routines", Context.MODE_PRIVATE)
     private val secrets = RoutineSecretStore(context.applicationContext)
 
+    data class Summary(val id: String, val name: String, val enabled: Boolean, val triggerName: String)
+
+    // The catalog never needs action parameters or encrypted credentials.
+    fun summaries(): List<Summary> = synchronized(LOCK) {
+        RoutineCodec.decode(prefs.getString(KEY, "[]").orEmpty()).map {
+            Summary(it.id, it.name, it.isEnabled, it.trigger.type.name)
+        }
+    }
+
     fun load(): List<AutomationRoutine> = synchronized(LOCK) {
         val decoded = RoutineCodec.decode(prefs.getString(KEY, "[]").orEmpty())
         var migrated = false

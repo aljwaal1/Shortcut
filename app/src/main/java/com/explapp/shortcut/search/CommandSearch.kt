@@ -29,8 +29,8 @@ object CommandSearch {
 
             if (!tokens.all(haystack::contains)) return@mapNotNull null
 
-            val score = tokens.sumOf { token ->
-                when {
+            val score = tokens.fold(0) { count, token ->
+                count + when {
                     label == token -> 100
                     label.startsWith(token) -> 60
                     label.contains(token) -> 40
@@ -49,7 +49,9 @@ object CommandSearch {
 
     private fun normalize(value: String): String = value
         .trim()
-        .lowercase()
+        .lowercase(Locale.ROOT)
+        .replace(Regex("""[\p{M}ـ]+"""), "")
+        .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
         .replace('أ', 'ا')
         .replace('إ', 'ا')
         .replace('آ', 'ا')

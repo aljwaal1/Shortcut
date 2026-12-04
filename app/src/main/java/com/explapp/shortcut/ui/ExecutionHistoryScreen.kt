@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -81,7 +82,7 @@ fun ExecutionHistoryScreen(padding: PaddingValues) {
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = filter == null, onClick = { filter = null }, label = { Text(if (ar) "الكل" else "All") })
                 FilterChip(selected = filter == TaskExecutionStatus.SUCCESS, onClick = { filter = TaskExecutionStatus.SUCCESS }, label = { Text(if (ar) "ناجح" else "Success") })
                 FilterChip(selected = filter == TaskExecutionStatus.PREPARED, onClick = { filter = TaskExecutionStatus.PREPARED }, label = { Text(if (ar) "جاهزة" else "Prepared") })

@@ -31,8 +31,12 @@ object ToolRouter {
         ToolId.ACCOUNTING_DOCUMENT_SCANNER -> Intent(context, DocumentScannerActivity::class.java)
         ToolId.TABLE_PHOTO_EXCEL -> Intent(context, TablePhotoExcelActivity::class.java)
         ToolId.ACCOUNTING_CALCULATORS -> Intent(context, AccountingCalculatorsActivity::class.java)
+        ToolId.BANK_RECONCILIATION -> Intent(context, BankReconciliationActivity::class.java)
+        ToolId.PDF_MERGE, ToolId.PDF_COMPRESS -> Intent(context, PdfEditActivity::class.java)
+            .putExtra(PdfEditActivity.EXTRA_MODE, tool.name)
         ToolId.PDF_SPLIT -> Intent(context, PdfSplitActivity::class.java)
-        ToolId.OFFLINE_TRANSLATE,
+        ToolId.OFFLINE_TRANSLATE -> Intent(context, TranslationReaderActivity::class.java)
+            .putExtra(TranslationReaderActivity.EXTRA_START_TEXT_MODE, true)
         ToolId.PDF_TRANSLATE_READER -> Intent(context, TranslationReaderActivity::class.java)
         ToolId.SCREEN_VIDEO_RECORD -> Intent(context, FloatingVideoSetupActivity::class.java)
         ToolId.SCREENSHOT_CAPTURE -> Intent(context, ScreenCaptureActivity::class.java)

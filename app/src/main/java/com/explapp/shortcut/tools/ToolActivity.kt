@@ -32,6 +32,24 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.explapp.shortcut.ui.ShortcutTheme
+import com.explapp.shortcut.ui.WorkspaceCatalog
+import com.explapp.shortcut.ui.WorkspaceHeading
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -63,6 +81,30 @@ class ToolActivity : AppCompatActivity() {
     private var pendingScreenshotOcr = false
     private var waterTrack: AudioTrack? = null
     private var pendingShareLatestScreenshot = false
+    private var selectedInputs by mutableStateOf<List<Uri>>(emptyList())
+    private var busy by mutableStateOf(false)
+    private var inlineError by mutableStateOf<String?>(null)
+    private var fileResult by mutableStateOf<Uri?>(null)
+    private var resultText by mutableStateOf<String?>(null)
+    private val isGuided: Boolean get() = tool in GUIDED_TOOLS
+
+    private val guidedFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        val list = if (tool == ToolId.ZIP_FILES) uris else uris.take(1)
+        selectedInputs = list
+        inlineError = null
+        fileResult = null
+        resultText = null
+    }
+
+    private val saveGuidedText = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val value = resultText.orEmpty()
+        runBackground(
+            work = { contentResolver.openOutputStream(uri).use { output -> requireNotNull(output).write(value.toByteArray(Charsets.UTF_8)) } },
+            onSuccess = { toast(local("Text saved", "تم حفظ النص")) },
+        )
+    }
 
     private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri ?: return@registerForActivityResult finish()
@@ -127,7 +169,105 @@ class ToolActivity : AppCompatActivity() {
         tool = runCatching { ToolId.valueOf(intent.getStringExtra(EXTRA_TOOL).orEmpty()) }.getOrElse {
             finish(); return
         }
-        route()
+        if (isGuided) {
+            selectedInputs = savedInstanceState?.getStringArrayList("selected_inputs").orEmpty().map(Uri::parse)
+            guidedScreen()
+        } else route()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        if (::tool.isInitialized && isGuided) {
+            outState.putStringArrayList("selected_inputs", ArrayList(selectedInputs.map(Uri::toString)))
+        }
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun guidedScreen() {
+        val ar = resources.configuration.locales[0].language == "ar"
+        val definition = ToolCatalog.all().single { it.id == tool }
+        setContent {
+            ShortcutTheme {
+                androidx.compose.material3.Surface {
+                    Column(
+                        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        androidx.compose.material3.TextButton(onClick = ::finish) { androidx.compose.material3.Text(local("Back", "رجوع")) }
+                        WorkspaceHeading(if (ar) definition.titleAr else definition.titleEn, WorkspaceCatalog.detail(tool, ar))
+                        val inputTitle = if (tool == ToolId.ZIP_FILES) local("Choose files", "اختر الملفات") else local("Choose a file", "اختر الملف")
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                guidedFiles.launch(when (tool) {
+                                    ToolId.PDF_TEXT -> arrayOf("application/pdf")
+                                    ToolId.UNZIP_FILES -> arrayOf("application/zip", "application/x-zip-compressed")
+                                    ToolId.ZIP_FILES -> arrayOf("*/*")
+                                    else -> arrayOf("image/*")
+                                })
+                            },
+                            enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                        ) { androidx.compose.material3.Text(inputTitle) }
+                        if (selectedInputs.isEmpty()) {
+                            androidx.compose.material3.Text(local("No files selected.", "لم تختر ملفًا بعد."))
+                        } else {
+                            androidx.compose.material3.Text(local("${selectedInputs.size} selected", "عدد الملفات المختارة: ${selectedInputs.size}"))
+                        }
+                        androidx.compose.material3.Button(
+                            onClick = ::executeGuided, enabled = selectedInputs.isNotEmpty() && !busy, modifier = Modifier.fillMaxWidth(),
+                        ) { androidx.compose.material3.Text(local("Run", "تنفيذ")) }
+                        if (busy) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            androidx.compose.material3.Text(local("Processing…", "جارٍ المعالجة…"))
+                        }
+                        inlineError?.let {
+                            androidx.compose.material3.Text(it, color = androidx.compose.material3.MaterialTheme.colorScheme.error)
+                        }
+                        resultText?.let { value ->
+                            WorkspaceHeading(local("Result", "النتيجة"), value.ifBlank { local("No text was found.", "لم يُعثر على نص.") })
+                            if (value.isNotBlank()) {
+                                androidx.compose.material3.OutlinedButton(onClick = {
+                                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Shortcut", value))
+                                    toast(local("Copied", "تم النسخ"))
+                                }) { androidx.compose.material3.Text(local("Copy", "نسخ")) }
+                                androidx.compose.material3.OutlinedButton(onClick = { saveGuidedText.launch("Shortcut.txt") }) {
+                                    androidx.compose.material3.Text(local("Save text", "حفظ النص"))
+                                }
+                                androidx.compose.material3.OutlinedButton(onClick = {
+                                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, value)
+                                    }, local("Share", "مشاركة")))
+                                }) { androidx.compose.material3.Text(local("Share", "مشاركة")) }
+                            }
+                        }
+                        fileResult?.let { uri ->
+                            WorkspaceHeading(local("ZIP ready", "ملف ZIP جاهز"), local("Saved to Downloads/Shortcut", "تم الحفظ في التنزيلات/Shortcut"))
+                            androidx.compose.material3.OutlinedButton(onClick = { ToolResultActions.open(this@ToolActivity, uri, "application/zip") }) {
+                                androidx.compose.material3.Text(local("Open", "فتح"))
+                            }
+                            androidx.compose.material3.OutlinedButton(onClick = { ToolResultActions.share(this@ToolActivity, listOf(uri), "application/zip") }) {
+                                androidx.compose.material3.Text(local("Share", "مشاركة"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun executeGuided() {
+        val first = selectedInputs.firstOrNull() ?: return
+        if (busy) return
+        busy = true
+        inlineError = null
+        resultText = null
+        fileResult = null
+        when (tool) {
+            ToolId.IMAGE_OCR -> ocr(first)
+            ToolId.PDF_TEXT -> extractPdfText(first)
+            ToolId.ZIP_FILES -> zipFiles(selectedInputs.toList())
+            ToolId.UNZIP_FILES -> unzip(first)
+            else -> busy = false
+        }
     }
 
     override fun onDestroy() {
@@ -162,6 +302,10 @@ class ToolActivity : AppCompatActivity() {
             }
             ToolId.ACCOUNTING_CALCULATORS -> {
                 startActivity(Intent(this, AccountingCalculatorsActivity::class.java))
+                finish()
+            }
+            ToolId.PDF_MERGE, ToolId.PDF_COMPRESS, ToolId.BANK_RECONCILIATION -> {
+                startActivity(ToolRouter.intent(this, tool))
                 finish()
             }
             ToolId.PDF_SPLIT -> {
@@ -318,7 +462,7 @@ class ToolActivity : AppCompatActivity() {
                     PDDocument.load(input).use { document -> PDFTextStripper().getText(document) }
                 }
             },
-            onSuccess = ::showTextResult,
+            onSuccess = { showTextResult(it) },
         )
     }
 
@@ -424,8 +568,14 @@ class ToolActivity : AppCompatActivity() {
             }
             runOnUiThread {
                 result.onSuccess {
-                    toast(local("ZIP saved", "تم حفظ ZIP"))
-                    finish()
+                    if (isFinishing || isDestroyed) return@onSuccess
+                    if (isGuided) {
+                        fileResult = it
+                        busy = false
+                    } else {
+                        toast(local("ZIP saved", "تم حفظ ZIP"))
+                        finish()
+                    }
                 }.onFailure(::showError)
             }
         }.start()
@@ -847,6 +997,12 @@ class ToolActivity : AppCompatActivity() {
     }
 
     private fun showTextResult(text: String, allowSearch: Boolean = false) {
+        if (isFinishing || isDestroyed) return
+        if (isGuided) {
+            resultText = text
+            busy = false
+            return
+        }
         val clipboard = getSystemService(ClipboardManager::class.java)
         val builder = AlertDialog.Builder(this)
             .setTitle(local("Result", "النتيجة"))
@@ -868,6 +1024,8 @@ class ToolActivity : AppCompatActivity() {
 
     /** OCR is editable work, not a transient message box that clips large documents. */
     private fun showOcrResult(text: String, imageUri: Uri? = null, allowSearch: Boolean = false) {
+        if (isFinishing || isDestroyed) return
+        busy = false
         val density = resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
         val root = LinearLayout(this).apply {
@@ -907,6 +1065,13 @@ class ToolActivity : AppCompatActivity() {
                 getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("Shortcut OCR", editor.text.toString()))
                 toast(local("Text copied", "تم نسخ النص"))
+            }
+        })
+        if (isGuided) root.addView(Button(this).apply {
+            this.text = local("Save text", "حفظ النص")
+            setOnClickListener {
+                resultText = editor.text.toString()
+                saveGuidedText.launch("Shortcut-OCR.txt")
             }
         })
         root.addView(Button(this).apply {
@@ -1002,6 +1167,15 @@ class ToolActivity : AppCompatActivity() {
     }
 
     private fun showError(t: Throwable) {
+        if (isFinishing || isDestroyed) return
+        if (isGuided) {
+            busy = false
+            inlineError = local(
+                "Could not read or process this file. Check its format and try again.",
+                "تعذرت قراءة الملف أو معالجته. تحقّق من نوعه ثم جرّب مرة أخرى.",
+            )
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle(local("Could not complete action", "تعذر تنفيذ العملية"))
             .setMessage(t.message ?: t.javaClass.simpleName)
@@ -1016,6 +1190,7 @@ class ToolActivity : AppCompatActivity() {
         if (resources.configuration.locales[0].language == "ar") ar else en
 
     companion object {
+        private val GUIDED_TOOLS = setOf(ToolId.IMAGE_OCR, ToolId.PDF_TEXT, ToolId.ZIP_FILES, ToolId.UNZIP_FILES)
         private const val MAX_UNZIP_ENTRIES = 2_000
         private const val MAX_UNZIP_BYTES = 1_073_741_824L
         private const val PARKED_LOCATION_MAX_AGE_MS = 15 * 60 * 1000L

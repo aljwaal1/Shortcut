@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,6 +21,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -57,12 +61,17 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import kotlin.math.abs
 import java.util.Calendar
 import java.util.Locale
@@ -99,7 +108,18 @@ class MyAutomationsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val startMode = intent.getStringExtra(EXTRA_START_MODE).orEmpty()
-        setContent { ShortcutTheme { MyAutomationsScreen(onBack = ::finish, initialMode = startMode) } }
+        val routineId = intent.getStringExtra(EXTRA_ROUTINE_ID)
+        val templateIndex = intent.getIntExtra(EXTRA_TEMPLATE_INDEX, -1)
+        setContent {
+            ShortcutTheme {
+                MyAutomationsScreen(
+                    onBack = ::finish,
+                    initialMode = startMode,
+                    initialRoutineId = routineId,
+                    initialTemplateIndex = templateIndex,
+                )
+            }
+        }
     }
 
     companion object {
@@ -107,25 +127,69 @@ class MyAutomationsActivity : AppCompatActivity() {
         const val MODE_CREATE = "create"
         const val MODE_TEMPLATES = "templates"
         const val MODE_SCREENSHOT = "screenshot"
+        const val EXTRA_ROUTINE_ID = "routine_id"
+        const val EXTRA_TEMPLATE_INDEX = "template_index"
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MyAutomationsScreen(onBack: () -> Unit, initialMode: String = "") {
+private fun MyAutomationsScreen(
+    onBack: () -> Unit,
+    initialMode: String = "",
+    initialRoutineId: String? = null,
+    initialTemplateIndex: Int = -1,
+) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val ar = LocalConfiguration.current.locales[0].language == "ar"
     val store = remember { RoutineStore(context.applicationContext) }
     val scheduler = remember { RoutineScheduler(context.applicationContext) }
     val itemsState = remember { mutableStateListOf<AutomationRoutine>().apply { addAll(store.load()) } }
-    var editing by remember { mutableStateOf<AutomationRoutine?>(null) }
+    var editing by remember(initialRoutineId) {
+        mutableStateOf(initialRoutineId?.let { id -> itemsState.firstOrNull { it.id == id } })
+    }
     var creating by remember(initialMode) { mutableStateOf(initialMode == MyAutomationsActivity.MODE_CREATE) }
     var showTemplates by remember(initialMode) { mutableStateOf(initialMode == MyAutomationsActivity.MODE_TEMPLATES) }
-    var selectedTemplate by remember { mutableStateOf<AutomationRoutine?>(null) }
+    var selectedTemplate by remember(initialTemplateIndex, ar) {
+        mutableStateOf(
+            if (initialTemplateIndex < 0) null
+            else RoutineTemplateCatalog.templates().getOrNull(initialTemplateIndex)?.let { template ->
+                template.duplicate().copy(name = RoutineTemplateCatalog.title(template, ar))
+            },
+        )
+    }
     var showSimpleScreenshot by remember(initialMode) { mutableStateOf(initialMode == MyAutomationsActivity.MODE_SCREENSHOT) }
     var showDailyScreenshotTelegram by remember { mutableStateOf(false) }
     var showDailyScreenshotTelegramChat by remember { mutableStateOf(false) }
     var showDailyScreenshotPersonal by remember { mutableStateOf(false) }
     var lastDeleted by remember { mutableStateOf<AutomationRoutine?>(null) }
+    var pendingDelete by remember { mutableStateOf<AutomationRoutine?>(null) }
+    val manualRuns = remember { mutableStateListOf<String>() }
+    val progressStore = remember(context) { RoutineProgressStore(context.applicationContext) }
+    var progressRefresh by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) progressRefresh++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val hasDetail = showSimpleScreenshot || selectedTemplate != null || creating || editing != null ||
+        showDailyScreenshotTelegram || showDailyScreenshotPersonal || showDailyScreenshotTelegramChat || showTemplates
+    BackHandler(enabled = hasDetail) {
+        when {
+            showSimpleScreenshot -> showSimpleScreenshot = false
+            selectedTemplate != null -> { selectedTemplate = null; showTemplates = true }
+            creating || editing != null -> { creating = false; editing = null }
+            showDailyScreenshotTelegram -> showDailyScreenshotTelegram = false
+            showDailyScreenshotPersonal -> showDailyScreenshotPersonal = false
+            showDailyScreenshotTelegramChat -> showDailyScreenshotTelegramChat = false
+            showTemplates -> showTemplates = false
+        }
+    }
 
     fun persist(items: List<AutomationRoutine>): Boolean {
         // Persist first. Never cancel the previous schedule if the write fails.
@@ -169,6 +233,32 @@ private fun MyAutomationsScreen(onBack: () -> Unit, initialMode: String = "") {
                 Toast.LENGTH_LONG,
             ).show()
         }
+    }
+
+    pendingDelete?.let { routine ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(if (ar) "حذف الأتمتة؟" else "Delete automation?") },
+            text = { Text(if (ar) "سيُحذف «${routine.name}» وتُلغى جدولته." else "This removes “${routine.name}” and cancels its schedule.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (persist(itemsState.filterNot { it.id == routine.id })) {
+                            scheduler.cancel(routine.id)
+                            lastDeleted = routine
+                        }
+                        pendingDelete = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_routine"),
+                ) { Text(if (ar) "حذف" else "Delete") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDelete = null },
+                    modifier = Modifier.testTag("dismiss_delete_routine"),
+                ) { Text(if (ar) "إلغاء" else "Cancel") }
+            },
+        )
     }
 
     when {
@@ -230,7 +320,7 @@ private fun MyAutomationsScreen(onBack: () -> Unit, initialMode: String = "") {
         )
 
         else -> LazyColumn(
-            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+            modifier = Modifier.fillMaxSize().navigationBarsPadding().testTag("automation_list"),
             contentPadding = PaddingValues(start = 18.dp, top = 18.dp, end = 18.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -403,6 +493,14 @@ private fun MyAutomationsScreen(onBack: () -> Unit, initialMode: String = "") {
                 item { Text(if (ar) "لا توجد اختصارات بعد. أنشئ واحدًا أو ابدأ من قالب." else "No shortcuts yet. Create one or start from a template.") }
             }
             items(itemsState, key = { it.id }) { routine ->
+                val scheduledWork by remember(context, routine.id) {
+                    WorkManager.getInstance(context.applicationContext)
+                        .getWorkInfosForUniqueWorkFlow(RoutineWork.uniqueName(routine.id))
+                }.collectAsState(initial = emptyList())
+                val isRunning = routine.id in manualRuns || scheduledWork.any { it.state == WorkInfo.State.RUNNING }
+                val progress = remember(routine.id, isRunning, scheduledWork, progressRefresh) {
+                    progressStore.snapshot(routine.id)
+                }
                 ElevatedCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -419,10 +517,28 @@ private fun MyAutomationsScreen(onBack: () -> Unit, initialMode: String = "") {
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            Switch(checked = routine.isEnabled, onCheckedChange = { enabled -> upsert(routine.copy(isEnabled = enabled)) })
+                            Switch(
+                                checked = routine.isEnabled,
+                                onCheckedChange = { enabled -> upsert(routine.copy(isEnabled = enabled)) },
+                                modifier = Modifier.semantics {
+                                    contentDescription = if (ar) "تفعيل أو إيقاف ${routine.name}"
+                                    else "Enable or pause ${routine.name}"
+                                },
+                            )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = {
+                        val availability = if (routine.isEnabled) {
+                            if (ar) "نشطة" else "Active"
+                        } else {
+                            if (ar) "متوقفة" else "Paused"
+                        }
+                        val lastRun = routineRunLabel(isRunning, progress?.status, ar)
+                        Text(
+                            listOfNotNull(availability, lastRun).joinToString(" • "),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(enabled = !isRunning, onClick = {
                                 // Toasts stay on top of other apps for seconds and can
                                 // contaminate screenshots. For capture routines all
                                 // progress is reported in execution history/notifications.
@@ -446,8 +562,11 @@ private fun MyAutomationsScreen(onBack: () -> Unit, initialMode: String = "") {
                                                 if (!capturesScreen) {
                                                     Toast.makeText(context, if (ar) "بدأت محاولة جديدة: ${routine.name}" else "Starting new attempt: ${routine.name}", Toast.LENGTH_LONG).show()
                                                 }
+                                                manualRuns.add(routine.id)
                                                 RoutineDispatcher(context).executeAsync(routine, userInitiated = true) { result ->
                                                     (context as? android.app.Activity)?.runOnUiThread {
+                                                        manualRuns.remove(routine.id)
+                                                        progressRefresh++
                                                         if (!capturesScreen) Toast.makeText(
                                                             context,
                                                             (if (ar) "حالة التشغيل الأولية: " else "Initial execution: ") + result.status.name +
@@ -466,8 +585,11 @@ private fun MyAutomationsScreen(onBack: () -> Unit, initialMode: String = "") {
                                     if (!capturesScreen) {
                                         Toast.makeText(context, if (ar) "بدأ طلب التشغيل: ${routine.name}" else "Run requested: ${routine.name}", Toast.LENGTH_SHORT).show()
                                     }
+                                    manualRuns.add(routine.id)
                                     RoutineDispatcher(context).executeAsync(routine, userInitiated = true) { result ->
                                         (context as? android.app.Activity)?.runOnUiThread {
+                                            manualRuns.remove(routine.id)
+                                            progressRefresh++
                                             if (!capturesScreen) Toast.makeText(
                                                 context,
                                                 (if (ar) "حالة التشغيل الأولية: " else "Initial execution: ") + result.status.name +
@@ -482,21 +604,19 @@ private fun MyAutomationsScreen(onBack: () -> Unit, initialMode: String = "") {
                             }) { Text(if (ar) "تشغيل" else "Run") }
                             TextButton(onClick = {
                                 RoutineWork.cancel(context, routine.id)
+                                progressRefresh++
                                 Toast.makeText(context, if (ar) "أُلغي العمل المجدول؛ قد يكتمل الإجراء الجاري" else "Queued work cancelled; current action may finish", Toast.LENGTH_LONG).show()
                             }) { Text(if (ar) "إلغاء" else "Cancel") }
                             TextButton(onClick = { editing = routine }) { Text(if (ar) "تعديل" else "Edit") }
                             TextButton(onClick = { upsert(routine.duplicate()) }) { Text(if (ar) "نسخ" else "Copy") }
-                            TextButton(onClick = {
-                                if (persist(itemsState.filterNot { it.id == routine.id })) {
-                                    scheduler.cancel(routine.id)
-                                    lastDeleted = routine
-                                }
-                            }) { Text(if (ar) "حذف" else "Delete") }
+                            TextButton(
+                                onClick = { pendingDelete = routine },
+                                modifier = Modifier.testTag("delete_routine:${routine.id}"),
+                            ) { Text(if (ar) "حذف" else "Delete") }
                         }
-                        RoutineProgressStore(context).snapshot(routine.id)?.let { progress ->
+                        progress?.lastCompletedActionIndex?.takeIf { it >= 0 }?.let { step ->
                             Text(
-                                if (ar) "آخر تنفيذ: ${progress.status} • آخر خطوة ${progress.lastCompletedActionIndex + 1}"
-                                else "Last run: ${progress.status} • Last step ${progress.lastCompletedActionIndex + 1}",
+                                if (ar) "آخر خطوة مكتملة: ${step + 1}" else "Last completed step: ${step + 1}",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -511,6 +631,15 @@ private fun MyAutomationsScreen(onBack: () -> Unit, initialMode: String = "") {
         }
     }
 }
+
+internal fun routineRunLabel(running: Boolean, lastStatus: String?, ar: Boolean): String? =
+    when {
+        running -> if (ar) "قيد التنفيذ" else "Running"
+        lastStatus == "SUCCESS" -> if (ar) "نجح آخر تشغيل" else "Last run succeeded"
+        lastStatus == "FAILED" -> if (ar) "فشل آخر تشغيل" else "Last run failed"
+        lastStatus == "UNCERTAIN" -> if (ar) "آخر تشغيل يحتاج مراجعة" else "Last run needs review"
+        else -> null
+    }
 
 @Composable
 private fun DailyScreenshotTelegramWizard(
@@ -1895,7 +2024,7 @@ private fun RoutineBuilderScreen(
                 } else null,
                 keyboard = AutomationInputKeyboard.TEXT,
                 onValueChange = { name = it },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("routine_builder_name"),
             )
         }
 
@@ -3303,7 +3432,8 @@ private fun RoutineTemplateQuickStart(
         item { Text(if (ar) "إعداد القالب الجاهز" else "Ready automation setup",
             style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold) }
         item { OutlinedTextField(value = name, onValueChange = { name = it },
-            label = { Text(if (ar) "اسم الأتمتة" else "Automation name") }, modifier = Modifier.fillMaxWidth()) }
+            label = { Text(if (ar) "اسم الأتمتة" else "Automation name") },
+            modifier = Modifier.fillMaxWidth().testTag("routine_template_name")) }
         item { ElevatedCard(Modifier.fillMaxWidth(), colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

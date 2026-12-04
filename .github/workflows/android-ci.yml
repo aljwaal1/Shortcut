@@ -40,12 +40,36 @@ jobs:
       - name: Test lint compile and build debug APK
         run: gradle :app:testDebugUnitTest :app:lintDebug :app:compileDebugAndroidTestKotlin :app:assembleDebug --stacktrace
 
-      - name: Name the approved APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Shortcut-Approved-v0.9.13-b45.apk
+      - name: Name and verify the APK from build metadata
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY2'
+          import json, os, re, shutil, zipfile
+          from pathlib import Path
+          directory = Path("app/build/outputs/apk/debug")
+          metadata = json.loads((directory / "output-metadata.json").read_text())
+          entry, = metadata["elements"]
+          version, code = entry["versionName"], entry["versionCode"]
+          if not re.fullmatch(r"[0-9A-Za-z._-]+", version) or not isinstance(code, int):
+              raise ValueError("Unexpected Android build metadata")
+          source = directory / entry["outputFile"]
+          with zipfile.ZipFile(source) as apk:
+              if "AndroidManifest.xml" not in apk.namelist() or apk.testzip():
+                  raise ValueError("Invalid APK")
+          artifact = f"Shortcut-v{version}-b{code}"
+          target = directory / f"{artifact}.apk"
+          shutil.copyfile(source, target)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"artifact={artifact}", file=out)
+              print(f"path={target}", file=out)
+          PY2
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Shortcut-Approved-v0.9.13-b45
-          path: app/build/outputs/apk/debug/Shortcut-Approved-v0.9.13-b45.apk
+          name: ${{ steps.apk.outputs.artifact }}
+          path: ${{ steps.apk.outputs.path }}
+          if-no-files-found: error
           retention-days: 90

@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import kotlinx.coroutines.launch
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatDelegate
@@ -22,6 +24,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -53,7 +58,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +68,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -94,12 +100,14 @@ import com.explapp.shortcut.data.ShortcutStore
 import com.explapp.shortcut.domain.MessagePlatform
 import com.explapp.shortcut.domain.ScheduledAppShortcut
 import com.explapp.shortcut.domain.ScheduledMessage
-import com.explapp.shortcut.domain.RepeatOption
-import com.explapp.shortcut.domain.ShortcutCollection
 import com.explapp.shortcut.execution.TaskExecutionReporter
 import com.explapp.shortcut.quality.CrashLogStore
 import com.explapp.shortcut.automation.routines.RoutineStore
-import com.explapp.shortcut.search.CommandPaletteActivity
+import com.explapp.shortcut.search.CommandItem
+import com.explapp.shortcut.search.CommandKind
+import com.explapp.shortcut.search.CommandSearch
+import com.explapp.shortcut.automation.routines.RoutineTemplateCatalog
+import com.explapp.shortcut.tools.ToolId
 import com.explapp.shortcut.tools.ToolCatalog
 import com.explapp.shortcut.tools.ToolRouter
 import com.explapp.shortcut.tools.ToolPreferencesStore
@@ -114,14 +122,13 @@ private const val KEY_ONBOARDING = "onboarding_complete"
 
 private enum class MainTab(val label: Int, val icon: ImageVector) {
     HOME(R.string.home, Icons.Default.Home),
-    TEMPLATES(R.string.templates, Icons.Default.AutoAwesome),
     TOOLS(R.string.tools, Icons.Default.Build),
-    HISTORY(R.string.history, Icons.Default.History),
+    AUTOMATION(R.string.templates, Icons.Default.AutoAwesome),
     SETTINGS(R.string.settings, Icons.Default.Settings),
 }
 
 @Composable
-fun ShortcutApp(onOpenTools: () -> Unit = {}) {
+fun ShortcutApp() {
     val context = LocalContext.current
     val ar = LocalConfiguration.current.locales[0].language == "ar"
     val store = remember(context) { ShortcutStore(context.applicationContext) }
@@ -137,7 +144,17 @@ fun ShortcutApp(onOpenTools: () -> Unit = {}) {
     var showMessageBuilder by remember { mutableStateOf<MessagePlatform?>(null) }
     var editingShortcut by remember { mutableStateOf<ScheduledAppShortcut?>(null) }
     var editingMessage by remember { mutableStateOf<ScheduledMessage?>(null) }
-    var showPermissions by remember { mutableStateOf(false) }
+    var showPermissions by rememberSaveable { mutableStateOf(false) }
+    val workspace = rememberSaveableStateHolder()
+    BackHandler(showPermissions || editingShortcut != null || editingMessage != null || showBuilder || showMessageBuilder != null) {
+        when {
+            showPermissions -> showPermissions = false
+            editingShortcut != null -> editingShortcut = null
+            editingMessage != null -> editingMessage = null
+            showBuilder -> showBuilder = false
+            else -> showMessageBuilder = null
+        }
+    }
 
     fun scheduleShortcut(item: ScheduledAppShortcut): ScheduledAppShortcut {
         if (!item.isEnabled) {
@@ -177,6 +194,25 @@ fun ShortcutApp(onOpenTools: () -> Unit = {}) {
         return item.copy(isEnabled = false)
     }
 
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, store, messageStore) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val currentShortcuts = store.load()
+                val currentMessages = messageStore.load()
+                if (shortcuts.toList() != currentShortcuts) {
+                    shortcuts.clear()
+                    shortcuts.addAll(currentShortcuts)
+                }
+                if (messages.toList() != currentMessages) {
+                    messages.clear()
+                    messages.addAll(currentMessages)
+                }
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(Unit) {
         shortcuts.filter { it.isEnabled }.forEach { shortcut ->
             runCatching { scheduler.schedule(shortcut) }
@@ -235,28 +271,17 @@ fun ShortcutApp(onOpenTools: () -> Unit = {}) {
                 showMessageBuilder = null
             },
         )
-        else -> MainShell(
-            shortcuts = shortcuts,
-            messages = messages,
-            onCreateShortcut = { showBuilder = true },
-            onOpenTools = onOpenTools,
-            onCreateMessage = { showMessageBuilder = it },
-            onEditShortcut = { editingShortcut = it },
-            onEditMessage = { editingMessage = it },
-            onDeleteShortcut = { shortcut ->
-                runCatching { scheduler.cancel(shortcut) }
-                val updated = ShortcutCollection.remove(shortcuts, shortcut)
-                shortcuts.clear()
-                shortcuts.addAll(updated)
-                store.save(updated)
-            },
-            onDeleteMessage = { message ->
-                runCatching { messageScheduler.cancel(message) }
-                messages.remove(message)
-                messageStore.save(messages)
-            },
-            onOpenPermissions = { showPermissions = true },
-        )
+        else -> workspace.SaveableStateProvider("workspace") {
+            MainShell(
+                shortcuts = shortcuts,
+                messages = messages,
+                onCreateShortcut = { showBuilder = true },
+                onCreateMessage = { showMessageBuilder = it },
+                onEditShortcut = { editingShortcut = it },
+                onEditMessage = { editingMessage = it },
+                onOpenPermissions = { showPermissions = true },
+            )
+        }
     }
 }
 
@@ -269,7 +294,8 @@ private fun OnboardingScreen(onDone: () -> Unit) {
     )
     var page by remember { mutableIntStateOf(0) }
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier.fillMaxSize().safeDrawingPadding()
+            .verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Surface(
@@ -310,656 +336,185 @@ private fun OnboardingScreen(onDone: () -> Unit) {
     }
 }
 
+private enum class AutomationPage { HUB, CREATE, TEMPLATES, HISTORY }
+
 @Composable
 private fun MainShell(
     shortcuts: List<ScheduledAppShortcut>,
     messages: List<ScheduledMessage>,
     onCreateShortcut: () -> Unit,
-    onOpenTools: () -> Unit,
     onCreateMessage: (MessagePlatform) -> Unit,
     onEditShortcut: (ScheduledAppShortcut) -> Unit,
     onEditMessage: (ScheduledMessage) -> Unit,
-    onDeleteShortcut: (ScheduledAppShortcut) -> Unit,
-    onDeleteMessage: (ScheduledMessage) -> Unit,
     onOpenPermissions: () -> Unit,
 ) {
     val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
     val ar = LocalConfiguration.current.locales[0].language == "ar"
+    val preferences = remember(context) { ToolPreferencesStore(context.applicationContext) }
+    val reporter = remember(context) { TaskExecutionReporter(context.applicationContext) }
+    val routineStore = remember(context) { RoutineStore(context.applicationContext) }
+    val tools = remember { ToolCatalog.all() }
     var selected by rememberSaveable { mutableStateOf(MainTab.HOME) }
-    var showCreateMenu by rememberSaveable { mutableStateOf(false) }
+    var group by rememberSaveable { mutableStateOf<WorkspaceGroup?>(null) }
+    var automation by rememberSaveable { mutableStateOf(AutomationPage.HUB) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var homeSearchRequests by remember { mutableIntStateOf(0) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var favorites by remember { mutableStateOf(preferences.favorites()) }
+    var recents by remember { mutableStateOf(preferences.recents()) }
+    val states = rememberSaveableStateHolder()
+    DisposableEffect(owner, preferences) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                favorites = preferences.favorites()
+                recents = preferences.recents()
+                refresh++
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    val latest = remember(refresh) { reporter.last() }
+    val relevant = selected == MainTab.AUTOMATION || (selected == MainTab.HOME && query.isNotBlank())
+    val routineSummaries = remember(refresh, relevant) { if (relevant) routineStore.summaries() else emptyList() }
+    val searchActive = selected == MainTab.HOME && query.isNotBlank()
+    val searchItems = remember(searchActive, tools, routineSummaries, ar, shortcuts.toList(), messages.toList()) {
+        if (!searchActive) emptyList() else buildList {
+            addAll(tools.map { WorkspaceCatalog.command(it, ar) })
+            addAll(WorkspaceCatalog.templatePresets(ar))
+            addAll(WorkspaceCatalog.starterTemplates(ar))
+            routineSummaries.forEach { add(CommandItem("routine:${it.id}", it.name, listOf(it.triggerName), CommandKind.ROUTINE)) }
+            shortcuts.forEach { add(CommandItem("scheduled-app:${it.id}", it.name, listOf(it.packageName), CommandKind.SCHEDULED)) }
+            messages.forEach { add(CommandItem("scheduled-message:${it.id}", it.name, listOf(it.platform.name), CommandKind.SCHEDULED)) }
+            RoutineTemplateCatalog.templates().forEachIndexed { index, item ->
+                add(CommandItem("template:$index", RoutineTemplateCatalog.title(item, ar),
+                    listOf(RoutineTemplateCatalog.title(item, true), RoutineTemplateCatalog.title(item, false), item.name),
+                    CommandKind.TEMPLATE))
+            }
+        }
+    }
+    val matches = remember(searchItems, query) { CommandSearch.filter(searchItems, query) }
 
+    fun openTools(groupValue: WorkspaceGroup? = null) {
+        group = groupValue
+        selected = MainTab.TOOLS
+    }
+    fun openAutomation(page: AutomationPage) {
+        automation = page
+        selected = MainTab.AUTOMATION
+    }
+    fun openRoutine(mode: String = "", id: String? = null, template: Int? = null) {
+        context.startActivity(
+            Intent(context, MyAutomationsActivity::class.java).apply {
+                putExtra(MyAutomationsActivity.EXTRA_START_MODE, mode)
+                id?.let { putExtra(MyAutomationsActivity.EXTRA_ROUTINE_ID, it) }
+                template?.let { putExtra(MyAutomationsActivity.EXTRA_TEMPLATE_INDEX, it) }
+            }
+        )
+    }
+    fun openScheduled() { context.startActivity(Intent(context, ScheduledTasksManagerActivity::class.java)) }
+    fun openTool(id: ToolId) {
+        recents = preferences.recordRecent(id)
+        if (id == ToolId.MY_AUTOMATIONS) { openAutomation(AutomationPage.HUB); return }
+        context.startActivity(ToolRouter.intent(context, id))
+    }
+    fun toggleFavorite(id: ToolId) { favorites = preferences.toggleFavorite(id) }
+    fun selectMatch(item: CommandItem) {
+        val id = item.id.substringAfter(':')
+        when (item.id.substringBefore(':')) {
+            "tool" -> runCatching { ToolId.valueOf(id) }.getOrNull()?.let(::openTool)
+            "routine" -> openRoutine(id = id)
+            "template" -> openRoutine(MyAutomationsActivity.MODE_TEMPLATES, template = id.toIntOrNull())
+            "preset" -> TemplateToolPresets.entries.firstOrNull { it.id == id }?.let {
+                TemplateLibraryStore(context).recordOpen(it.id)
+                openTool(it.tool)
+            }
+            "starter" -> when (id) {
+                "scheduled_app" -> onCreateShortcut()
+                "whatsapp" -> onCreateMessage(MessagePlatform.WHATSAPP)
+                "telegram" -> onCreateMessage(MessagePlatform.TELEGRAM)
+                else -> Unit
+            }
+            "scheduled-app" -> shortcuts.firstOrNull { it.id == id }?.let(onEditShortcut)
+            "scheduled-message" -> messages.firstOrNull { it.id == id }?.let(onEditMessage)
+        }
+    }
+
+    BackHandler(selected != MainTab.HOME || query.isNotEmpty()) {
+        when {
+            selected == MainTab.TOOLS && group != null -> group = null
+            selected == MainTab.AUTOMATION && automation != AutomationPage.HUB -> automation = AutomationPage.HUB
+            selected != MainTab.HOME -> selected = MainTab.HOME
+            else -> query = ""
+        }
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 5.dp,
-            ) {
-                MainTab.entries.filter { it == MainTab.HOME || it == MainTab.TEMPLATES || it == MainTab.TOOLS || it == MainTab.SETTINGS }.forEach { tab ->
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 4.dp) {
+                MainTab.entries.forEach { tab ->
                     NavigationBarItem(
                         selected = selected == tab,
                         onClick = {
-                            if (tab == MainTab.TOOLS) onOpenTools() else selected = tab
+                            if (selected == tab && tab == MainTab.TOOLS) group = null
+                            if (selected == tab && tab == MainTab.AUTOMATION) automation = AutomationPage.HUB
+                            selected = tab
                         },
+                        modifier = Modifier.testTag("workspace_tab_${tab.name.lowercase(java.util.Locale.ROOT)}"),
                         icon = { Icon(tab.icon, contentDescription = null) },
-                        label = { Text(when (tab) {
-                            MainTab.TEMPLATES -> if (ar) "الأتمتة" else "Automation"
-                            MainTab.SETTINGS -> if (ar) "المزيد" else "More"
-                            else -> stringResource(tab.label)
-                        }) },
+                        label = {
+                            Text(
+                                if (tab == MainTab.AUTOMATION) (if (ar) "الأتمتة" else "Automation") else stringResource(tab.label),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
                     )
-                }
-            }
-        },
-        floatingActionButton = {
-            if (selected == MainTab.HOME) {
-                FloatingActionButton(
-                    onClick = { showCreateMenu = true },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = stringResource(R.string.create_shortcut))
                 }
             }
         },
     ) { padding ->
-        when (selected) {
-            MainTab.HOME -> HomeScreen(
-                padding = padding,
-                shortcuts = shortcuts,
-                messages = messages,
-                onCreateShortcut = onCreateShortcut,
-                onOpenTools = onOpenTools,
-                onOpenTemplates = { selected = MainTab.TEMPLATES },
-                onOpenHistory = { selected = MainTab.HISTORY },
-                onOpenSettings = { selected = MainTab.SETTINGS },
-                onEditShortcut = onEditShortcut,
-                onEditMessage = onEditMessage,
-                onDeleteShortcut = onDeleteShortcut,
-                onDeleteMessage = onDeleteMessage,
-            )
-            MainTab.TEMPLATES -> TemplatesScreen(
-                padding, onCreateShortcut, onCreateMessage,
-                onOpenAdvancedTemplates = {
-                    context.startActivity(
-                        Intent(context, MyAutomationsActivity::class.java)
-                            .putExtra(MyAutomationsActivity.EXTRA_START_MODE, MyAutomationsActivity.MODE_TEMPLATES),
-                    )
-                },
-                onOpenScreenshotTemplate = {
-                    context.startActivity(
-                        Intent(context, MyAutomationsActivity::class.java)
-                            .putExtra(MyAutomationsActivity.EXTRA_START_MODE, MyAutomationsActivity.MODE_SCREENSHOT),
-                    )
-                },
-            )
-            MainTab.TOOLS -> Unit
-            MainTab.HISTORY -> ExecutionHistoryScreen(padding)
-            MainTab.SETTINGS -> SettingsScreen(padding, onOpenPermissions, onOpenHistory = { selected = MainTab.HISTORY })
-        }
-    }
-
-    if (showCreateMenu) {
-        AlertDialog(
-            onDismissRequest = { showCreateMenu = false },
-            title = { Text(if (ar) "ماذا تريد أن تنشئ؟" else "What do you want to create?", fontWeight = FontWeight.ExtraBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CreateChoice(
-                        title = if (ar) "فتح تطبيق بموعد" else "Scheduled app",
-                        subtitle = if (ar) "افتح تطبيقًا تلقائيًا في الوقت الذي تختاره" else "Open an app automatically at a chosen time",
-                        accent = MaterialTheme.colorScheme.primary,
-                    ) {
-                        showCreateMenu = false
-                        onCreateShortcut()
-                    }
-                    CreateChoice(
-                        title = if (ar) "رسالة واتساب" else "WhatsApp message",
-                        subtitle = if (ar) "جهّز رسالة في موعد محدد" else "Prepare a message on schedule",
-                        accent = MaterialTheme.colorScheme.secondary,
-                    ) {
-                        showCreateMenu = false
-                        onCreateMessage(MessagePlatform.WHATSAPP)
-                    }
-                    CreateChoice(
-                        title = if (ar) "رسالة تيليجرام" else "Telegram message",
-                        subtitle = if (ar) "جهّز رسالة في موعد محدد" else "Prepare a message on schedule",
-                        accent = MaterialTheme.colorScheme.tertiary,
-                    ) {
-                        showCreateMenu = false
-                        onCreateMessage(MessagePlatform.TELEGRAM)
-                    }
-                    CreateChoice(
-                        title = if (ar) "أتمتة متقدمة" else "Advanced automation",
-                        subtitle = if (ar) "مشغلات وشروط وإجراءات متعددة" else "Triggers, conditions and multi-step actions",
-                        accent = MaterialTheme.colorScheme.primary,
-                    ) {
-                        showCreateMenu = false
-                        context.startActivity(Intent(context, MyAutomationsActivity::class.java))
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showCreateMenu = false }) {
-                    Text(if (ar) "إغلاق" else "Close")
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun CreateChoice(
-    title: String,
-    subtitle: String,
-    accent: Color,
-    onClick: () -> Unit,
-) {
-    ElevatedCard(shape = RoundedCornerShape(26.dp), 
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.elevatedCardColors(containerColor = accent.copy(alpha = 0.08f)),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            AccentIcon(Icons.Default.Add, accent)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeNavCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    accent: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    ElevatedCard(shape = RoundedCornerShape(26.dp), 
-        onClick = onClick,
-        modifier = modifier,
-        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 17.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Surface(shape = RoundedCornerShape(14.dp), color = accent.copy(alpha = 0.14f)) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.padding(12.dp).size(26.dp),
+        states.SaveableStateProvider(selected.name) {
+            when (selected) {
+                MainTab.HOME -> WorkspaceHome(
+                    padding, ar, query, { query = it }, homeSearchRequests, { homeSearchRequests = 0 }, matches, ::selectMatch, favorites,
+                    tools.filter { it.id in favorites }, recents.mapNotNull { id -> tools.firstOrNull { it.id == id } },
+                    latestTitle = latest?.let { if (ar) it.summaryAr else it.summaryEn },
+                    latestDetail = if (ar) "آخر تنفيذ • افتح سجل التنفيذ" else "Latest activity • Open execution history",
+                    onHistory = { openAutomation(AutomationPage.HISTORY) }, onGroup = ::openTools,
+                    onOpen = ::openTool, onFavorite = ::toggleFavorite, onCreate = { openAutomation(AutomationPage.CREATE) },
                 )
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
+                MainTab.TOOLS -> WorkspaceTools(
+                    padding, ar, group, tools, favorites, ::openTools, { group = null }, ::openTool, ::toggleFavorite,
+                    onSearch = { selected = MainTab.HOME; homeSearchRequests++ },
                 )
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                )
-            }
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun HomeScreen(
-    padding: PaddingValues,
-    shortcuts: List<ScheduledAppShortcut>,
-    messages: List<ScheduledMessage>,
-    onCreateShortcut: () -> Unit,
-    onOpenTools: () -> Unit,
-    onOpenTemplates: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onEditShortcut: (ScheduledAppShortcut) -> Unit,
-    onEditMessage: (ScheduledMessage) -> Unit,
-    onDeleteShortcut: (ScheduledAppShortcut) -> Unit,
-    onDeleteMessage: (ScheduledMessage) -> Unit,
-) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val configuration = LocalConfiguration.current
-    val ar = configuration.locales[0].language == "ar"
-    var dashboardRefresh by remember { mutableIntStateOf(0) }
-    var pendingDeleteShortcut by remember { mutableStateOf<ScheduledAppShortcut?>(null) }
-    var pendingDeleteMessage by remember { mutableStateOf<ScheduledMessage?>(null) }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) dashboardRefresh++
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    val reporter = remember(context) { TaskExecutionReporter(context.applicationContext) }
-    val recent = remember(dashboardRefresh) { reporter.last() }
-    val advancedRoutines = remember(dashboardRefresh) { RoutineStore(context.applicationContext).load() }
-    val toolCount = remember { ToolCatalog.all().size }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(padding),
-        contentPadding = PaddingValues(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        item {
-            ShortcutHero(
-                isArabic = ar,
-                activeCount = shortcuts.size + messages.size + advancedRoutines.count { it.isEnabled },
-                onOpenTools = onOpenTools,
-            )
-        }
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = { setAppLocale("ar") }) {
-                    Icon(Icons.Default.Language, contentDescription = null)
-                    Text(" العربية")
-                }
-                TextButton(onClick = { setAppLocale("en") }) { Text("English") }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = onOpenSettings) {
-                    Icon(Icons.Default.Settings, contentDescription = null)
-                    Text(if (ar) " الإعدادات" else " Settings")
-                }
-            }
-        }
-        item {
-            SectionLabel(
-                title = if (ar) "مركز الأتمتة" else "Automation center",
-                subtitle = if (ar) "كل أنواع الأتمتة والقوالب والتقارير من مكان واحد"
-                else "All automation types, templates, and reports in one place",
-            )
-        }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                HomeNavCard(
-                    title = if (ar) "تصميم أتمتة" else "Design automation",
-                    subtitle = if (ar) "أنشئ أتمتة متقدمة بمشغل وشروط وخطوات متعددة" else "Build an advanced routine with a trigger, conditions and multiple steps",
-                    icon = Icons.Default.DesignServices,
-                    accent = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    context.startActivity(
-                        Intent(context, MyAutomationsActivity::class.java)
-                            .putExtra(MyAutomationsActivity.EXTRA_START_MODE, MyAutomationsActivity.MODE_CREATE),
-                    )
-                }
-                HomeNavCard(
-                    title = if (ar) "أتمتاتي" else "My automations",
-                    subtitle = if (ar) "عرض جميع الأتمتات وتشغيلها وتعديلها" else "View, run and edit all of your automations",
-                    icon = Icons.Default.ListAlt,
-                    accent = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    context.startActivity(Intent(context, MyAutomationsActivity::class.java))
-                }
-                HomeNavCard(
-                    title = if (ar) "قوالب الأتمتة" else "Automation templates",
-                    subtitle = if (ar) "قوالب جاهزة قابلة للتعديل والنسخ" else "Ready-made routines you can edit and copy",
-                    icon = Icons.Default.CollectionsBookmark,
-                    accent = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    context.startActivity(
-                        Intent(context, MyAutomationsActivity::class.java)
-                            .putExtra(MyAutomationsActivity.EXTRA_START_MODE, MyAutomationsActivity.MODE_TEMPLATES),
-                    )
-                }
-                HomeNavCard(
-                    title = if (ar) "قوالب سريعة" else "Quick templates",
-                    subtitle = if (ar) "قوالب سريعة للتطبيقات والرسائل" else "Quick templates for apps and messages",
-                    icon = Icons.Default.AutoAwesome,
-                    accent = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { onOpenTemplates() }
-                HomeNavCard(
-                    title = if (ar) "فتح تطبيق + لقطة شاشة" else "Open app + screenshot",
-                    subtitle = if (ar) "تشغيل يدوي أو بموعد، مع التاريخ والحفظ أو المشاركة" else "Manual or scheduled, dated, save or share",
-                    icon = Icons.Default.CameraAlt,
-                    accent = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    context.startActivity(
-                        Intent(context, MyAutomationsActivity::class.java)
-                            .putExtra(MyAutomationsActivity.EXTRA_START_MODE, MyAutomationsActivity.MODE_SCREENSHOT),
-                    )
-                }
-                HomeNavCard(
-                    title = if (ar) "المهام المجدولة" else "Scheduled tasks",
-                    subtitle = if (ar) "إدارة المواعيد والتكرار للمهام" else "Manage scheduled times and repeats",
-                    icon = Icons.Default.Schedule,
-                    accent = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    context.startActivity(Intent(context, ScheduledTasksManagerActivity::class.java))
-                }
-                HomeNavCard(
-                    title = if (ar) "الرسائل" else "Messages",
-                    subtitle = if (ar) "أتمتة رسائل واتساب وتيليجرام" else "WhatsApp and Telegram message automation",
-                    icon = Icons.Default.Chat,
-                    accent = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { onOpenTemplates() }
-                HomeNavCard(
-                    title = if (ar) "سجل Debug" else "Debug log",
-                    subtitle = if (ar) "سجل النجاح والفشل وأسباب المشاكل لكل الأتمتات" else "Success, failure and diagnostic reasons for all automations",
-                    icon = Icons.Default.BugReport,
-                    accent = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { onOpenHistory() }
-                HomeNavCard(
-                    title = if (ar) "الإعدادات والخصوصية" else "Settings and privacy",
-                    subtitle = if (ar) "الأذونات والمظهر والنسخ الاحتياطي" else "Permissions, appearance and backup",
-                    icon = Icons.Default.Settings,
-                    accent = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { onOpenSettings() }
-                HomeNavCard(
-                    title = if (ar) "الأدوات" else "Tools",
-                    subtitle = if (ar) "الوصول إلى جميع أدوات Shortcut" else "Open all Shortcut tools",
-                    icon = Icons.Default.Build,
-                    accent = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { onOpenTools() }
-            }
-        }
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ElevatedCard(shape = RoundedCornerShape(26.dp), 
-                    onClick = { context.startActivity(Intent(context, MyAutomationsActivity::class.java)) },
-                    modifier = Modifier.weight(1f),
-                    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f)),
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AccentIcon(Icons.Default.AutoAwesome, MaterialTheme.colorScheme.primary)
-                        Text(if (ar) "استوديو الأتمتة" else "Automation studio", fontWeight = FontWeight.ExtraBold)
-                        Text(
-                            if (ar) "أنشئ مهام متعددة الخطوات وشغّلها يدويًا أو تلقائيًا"
-                            else "Build multi-step routines and run them manually or automatically",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                ElevatedCard(shape = RoundedCornerShape(26.dp), 
-                    onClick = { context.startActivity(Intent(context, CommandPaletteActivity::class.java)) },
-                    modifier = Modifier.weight(1f),
-                    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.62f)),
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AccentIcon(Icons.Default.Search, MaterialTheme.colorScheme.secondary)
-                        Text(if (ar) "بحث سريع" else "Quick search", fontWeight = FontWeight.ExtraBold)
-                        Text(
-                            if (ar) "ابحث في الأدوات والاختصارات والقوالب من مكان واحد"
-                            else "Find tools, shortcuts and templates from one place",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MetricTile(
-                    label = stringResource(R.string.scheduled_automations),
-                    value = (shortcuts.size + messages.size + advancedRoutines.size).toString(),
-                    icon = Icons.Default.AutoAwesome,
-                    accent = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
-                )
-                MetricTile(
-                    label = stringResource(R.string.scheduled_messages),
-                    value = messages.size.toString(),
-                    icon = Icons.Default.Language,
-                    accent = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MetricTile(
-                    label = if (ar) "الأدوات المتاحة" else "Available tools",
-                    value = toolCount.toString(),
-                    icon = Icons.Default.Build,
-                    accent = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.weight(1f),
-                )
-                MetricTile(
-                    label = stringResource(R.string.recent_activity),
-                    value = if (recent == null) "0" else "1",
-                    icon = Icons.Default.History,
-                    accent = Color(0xFF1B9C68),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-        item {
-            val notificationsReady = Build.VERSION.SDK_INT < 33 ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            val alarmManager = remember(context) { context.getSystemService(AlarmManager::class.java) }
-            val exactReady = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
-            val captureReady = PersistentScreenCaptureService.isSessionActive(context)
-
-            ElevatedCard(shape = RoundedCornerShape(26.dp), 
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-            ) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                if (ar) "جاهزية الأتمتة" else "Automation readiness",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold,
+                MainTab.AUTOMATION -> {
+                    states.SaveableStateProvider("automation_${automation.name}") {
+                        when (automation) {
+                            AutomationPage.HUB -> WorkspaceAutomation(
+                                padding, ar, routineSummaries.count { it.enabled }, routineSummaries.count { !it.enabled },
+                                shortcuts.size + messages.size,
+                                onCreate = { automation = AutomationPage.CREATE },
+                                onMy = { openRoutine() }, onTemplates = { automation = AutomationPage.TEMPLATES },
+                                onScheduled = ::openScheduled, onHistory = { automation = AutomationPage.HISTORY },
                             )
-                            Text(
-                                if (ar) "حالة أهم المتطلبات التي تؤثر على التنفيذ"
-                                else "Key requirements that affect reliable execution",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            AutomationPage.CREATE -> WorkspaceCreate(
+                                padding, ar, onBack = { automation = AutomationPage.HUB },
+                                onAdvanced = { openRoutine(MyAutomationsActivity.MODE_CREATE) },
+                                onApp = onCreateShortcut, onMessage = onCreateMessage,
+                                onScreenshot = { openRoutine(MyAutomationsActivity.MODE_SCREENSHOT) },
                             )
-                        }
-                        TextButton(onClick = { dashboardRefresh++ }) {
-                            Text(if (ar) "تحديث" else "Refresh")
-                        }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ReadinessPill(
-                            label = if (ar) "الإشعارات" else "Notifications",
-                            ready = notificationsReady,
-                            modifier = Modifier.weight(1f),
-                        )
-                        ReadinessPill(
-                            label = if (ar) "الوقت الدقيق" else "Exact time",
-                            ready = exactReady,
-                            modifier = Modifier.weight(1f),
-                        )
-                        ReadinessPill(
-                            label = if (ar) "التصوير" else "Capture",
-                            ready = captureReady,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-        }
-        item {
-            SectionLabel(
-                title = if (ar) "آخر تنفيذ" else "Latest run",
-                subtitle = if (ar) "تعرف فورًا إن كانت المهمة نجحت أو فشلت" else "See immediately whether the latest task succeeded",
-            )
-        }
-        item { ExecutionStatusCard(result = recent, isArabic = ar) }
-        item { HomeToolQuickRows() }
-
-        if (shortcuts.isNotEmpty()) {
-            item {
-                SectionLabel(
-                    title = stringResource(R.string.saved_shortcuts),
-                    subtitle = if (ar) "مهامك المجدولة الجاهزة للعمل" else "Your scheduled actions, ready to run",
-                )
-            }
-            items(shortcuts, key = { it.id }) { shortcut ->
-                ElevatedCard(shape = RoundedCornerShape(26.dp), 
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AccentIcon(Icons.Default.AutoAwesome, MaterialTheme.colorScheme.primary)
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(shortcut.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(shortcut.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                "%02d:%02d • %s".format(shortcut.hour, shortcut.minute, repeatText(shortcut.repeat, ar)),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                            AutomationPage.TEMPLATES -> TemplatesScreen(
+                                padding, onCreateShortcut, onCreateMessage,
+                                onOpenAdvancedTemplates = { openRoutine(MyAutomationsActivity.MODE_TEMPLATES) },
+                                onOpenScreenshotTemplate = { openRoutine(MyAutomationsActivity.MODE_SCREENSHOT) },
                             )
-                        }
-                        IconButton(onClick = { onEditShortcut(shortcut) }) {
-                            Icon(Icons.Default.Edit, contentDescription = if (ar) "تعديل المهمة" else "Edit task", tint = MaterialTheme.colorScheme.primary)
-                        }
-                        IconButton(onClick = { pendingDeleteShortcut = shortcut }) {
-                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.delete_shortcut), tint = MaterialTheme.colorScheme.error)
+                            AutomationPage.HISTORY -> ExecutionHistoryScreen(padding)
                         }
                     }
                 }
+                MainTab.SETTINGS -> SettingsScreen(padding, onOpenPermissions, onOpenHistory = { openAutomation(AutomationPage.HISTORY) })
             }
-        }
-
-        if (messages.isNotEmpty()) {
-            item {
-                SectionLabel(
-                    title = stringResource(R.string.scheduled_messages),
-                    subtitle = if (ar) "رسائل مجهزة تفتح في الوقت الذي اخترته" else "Prepared messages opened at your chosen time",
-                )
-            }
-            items(messages, key = { it.id }) { message ->
-                ElevatedCard(shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AccentIcon(Icons.Default.Language, MaterialTheme.colorScheme.secondary)
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(message.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                stringResource(if (message.platform == MessagePlatform.WHATSAPP) R.string.whatsapp else R.string.telegram),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.secondary,
-                            )
-                            Text(message.recipient, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                "%02d:%02d • %s".format(message.hour, message.minute, repeatText(message.repeat, ar)),
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                        IconButton(onClick = { onEditMessage(message) }) {
-                            Icon(Icons.Default.Edit, contentDescription = if (ar) "تعديل الرسالة" else "Edit message", tint = MaterialTheme.colorScheme.secondary)
-                        }
-                        IconButton(onClick = { pendingDeleteMessage = message }) {
-                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.delete_message), tint = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
-        }
-        item { Spacer(Modifier.height(8.dp)) }
-    }
-
-    pendingDeleteShortcut?.let { item ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteShortcut = null },
-            title = { Text(if (ar) "حذف الاختصار؟" else "Delete shortcut?", fontWeight = FontWeight.Bold) },
-            text = { Text(if (ar) "سيتم حذف «${item.name}» وإلغاء جدولته." else "“${item.name}” will be deleted and unscheduled.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    onDeleteShortcut(item)
-                    pendingDeleteShortcut = null
-                }) { Text(if (ar) "حذف" else "Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { pendingDeleteShortcut = null }) { Text(if (ar) "إلغاء" else "Cancel") } },
-        )
-    }
-
-    pendingDeleteMessage?.let { item ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteMessage = null },
-            title = { Text(if (ar) "حذف الرسالة المجدولة؟" else "Delete scheduled message?", fontWeight = FontWeight.Bold) },
-            text = { Text(if (ar) "سيتم حذف «${item.name}» وإلغاء جدولتها." else "“${item.name}” will be deleted and unscheduled.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    onDeleteMessage(item)
-                    pendingDeleteMessage = null
-                }) { Text(if (ar) "حذف" else "Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { pendingDeleteMessage = null }) { Text(if (ar) "إلغاء" else "Cancel") } },
-        )
-    }
-}
-
-@Composable
-private fun ReadinessPill(
-    label: String,
-    ready: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val accent = if (ready) Color(0xFF1B9C68) else MaterialTheme.colorScheme.tertiary
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.medium,
-        color = accent.copy(alpha = 0.10f),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                if (ready) "✓" else "!",
-                color = accent,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold,
-            )
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }
@@ -1144,11 +699,13 @@ private fun SettingsScreen(padding: PaddingValues, onOpenPermissions: () -> Unit
     val crashStore = remember(context) { CrashLogStore(context.applicationContext) }
     var crashRecord by remember { mutableStateOf(crashStore.last()) }
     var infoDialog by rememberSaveable { mutableStateOf<String?>(null) }
-    val versionName = remember(context) {
-        runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-        }.getOrDefault("")
+    val packageInfo = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
     }
+    val versionName = packageInfo?.versionName.orEmpty()
+    val buildNumber = packageInfo?.let { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it) }
+    var clearTemporary by rememberSaveable { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     fun openProjectPage(path: String = "") {
         val base = "https://github.com/aljwaal1/Shortcut"
@@ -1157,44 +714,12 @@ private fun SettingsScreen(padding: PaddingValues, onOpenPermissions: () -> Unit
     }
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(padding),
-        contentPadding = PaddingValues(18.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
-            SectionLabel(
-                title = stringResource(R.string.settings),
-                subtitle = if (ar) "خصص اللغة والصلاحيات وخيارات التطبيق" else "Language, permissions and app options",
-            )
-        }
-        item {
-            ElevatedCard(shape = RoundedCornerShape(26.dp), onClick = onOpenHistory, modifier = Modifier.fillMaxWidth()) {
-                Text(if (ar) "سجل التنفيذ والعمليات" else "Execution history", modifier = Modifier.padding(18.dp), style = MaterialTheme.typography.titleMedium)
-            }
-        }
-        item {
-            ElevatedCard(
-                shape = RoundedCornerShape(22.dp),
-                onClick = { context.startActivity(Intent(context, FloatingScreenshotSetupActivity::class.java)) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(if (ar) "التقاط الشاشة والزر العائم" else "Screen capture and floating button", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(if (ar) "تفعيل زر التصوير، تحديد مدته أو إيقافه" else "Enable, time or disable the capture control", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-        item {
-            ElevatedCard(
-                shape = RoundedCornerShape(22.dp),
-                onClick = { context.startActivity(Intent(context, FloatingVideoSetupActivity::class.java)) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(if (ar) "تسجيل الشاشة فيديو" else "Screen video recording", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(if (ar) "الزر العائم، بدء التسجيل وإيقافه وخيارات المؤشر" else "Floating controls, recording and pointer options", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
+        item { WorkspaceHeading(stringResource(R.string.settings), if (ar) "تحكّم في خيارات التطبيق وبياناتك" else "Manage app preferences and your data") }
+        item { WorkspaceHeading(if (ar) "المظهر واللغة" else "Appearance & language",
+            if (ar) "يتبع حجم الخط إعدادات العرض في أندرويد" else "Text size follows Android display settings") }
         item {
             ElevatedCard(shape = RoundedCornerShape(26.dp), 
                 modifier = Modifier.fillMaxWidth(),
@@ -1225,7 +750,7 @@ private fun SettingsScreen(padding: PaddingValues, onOpenPermissions: () -> Unit
                     }
                     val currentThemeMode = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                         .getInt("theme_mode", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(onClick = {
                             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                                 .putInt("theme_mode", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM).apply()
@@ -1260,93 +785,52 @@ private fun SettingsScreen(padding: PaddingValues, onOpenPermissions: () -> Unit
                 }
             }
         }
-        item {
-            ElevatedCard(shape = RoundedCornerShape(26.dp), 
-                onClick = onOpenPermissions,
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    AccentIcon(Icons.Default.Settings, MaterialTheme.colorScheme.secondary)
-                    Text(stringResource(R.string.permissions), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("→", color = MaterialTheme.colorScheme.secondary)
-                }
-            }
-        }
-        item {
-            ElevatedCard(shape = RoundedCornerShape(26.dp), 
-                onClick = { context.startActivity(Intent(context, BackupTransferActivity::class.java)) },
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    AccentIcon(Icons.Default.AutoAwesome, MaterialTheme.colorScheme.tertiary)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.backup), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            if (ar) "تصدير أو استعادة المهام والأتمتة محليًا" else "Export or restore tasks and automations locally",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text("→", color = MaterialTheme.colorScheme.tertiary)
-                }
-            }
-        }
-        item {
-            ElevatedCard(shape = RoundedCornerShape(26.dp), 
-                onClick = { openProjectPage("issues/new") },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(17.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    AccentIcon(Icons.Default.AutoAwesome, MaterialTheme.colorScheme.tertiary)
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.report_problem), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            if (ar) "افتح صفحة المشروع واكتب المشكلة بالتفصيل" else "Open the project page and describe the issue",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text("→", color = MaterialTheme.colorScheme.tertiary)
-                }
-            }
-        }
-        item {
-            ElevatedCard(shape = RoundedCornerShape(26.dp), 
-                onClick = { openProjectPage("issues") },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(17.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    AccentIcon(Icons.Default.AutoAwesome, MaterialTheme.colorScheme.secondary)
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.feedback), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            if (ar) "شارك اقتراحك أو تابع الملاحظات الحالية" else "Share an idea or review existing feedback",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text("→", color = MaterialTheme.colorScheme.secondary)
-                }
-            }
-        }
+        item { WorkspaceHeading(if (ar) "التصوير والتسجيل" else "Capture & recording",
+            if (ar) "اضبط الأزرار العائمة والمؤشرات" else "Configure floating controls and indicators") }
+        item { WorkspaceCard(
+            if (ar) "التقاط الشاشة والزر العائم" else "Screen capture and floating button",
+            if (ar) "الظهور والموضع والحجم ومدة التفعيل" else "Visibility, position, size and session duration",
+            Icons.Default.CameraAlt, Modifier.fillMaxWidth().testTag("settings_screenshot"), group = WorkspaceGroup.MEDIA,
+        ) { context.startActivity(Intent(context, FloatingScreenshotSetupActivity::class.java)) } }
+        item { WorkspaceCard(
+            if (ar) "تسجيل الشاشة فيديو" else "Screen recording",
+            if (ar) "الزر العائم ومؤشر التسجيل وخيارات البدء والإيقاف" else "Floating controls, recording indicator and start/stop options",
+            Icons.Default.CameraAlt, Modifier.fillMaxWidth().testTag("settings_recording"), group = WorkspaceGroup.MEDIA,
+        ) { context.startActivity(Intent(context, FloatingVideoSetupActivity::class.java)) } }
+        item { WorkspaceHeading(if (ar) "الخصوصية والأذونات" else "Privacy & permissions",
+            if (ar) "راجع ما تحتاجه كل ميزة ولماذا" else "See what each capability needs and why") }
+        item { WorkspaceCard(stringResource(R.string.permissions),
+            if (ar) "الإشعارات والمواعيد الدقيقة وظهور الأزرار العائمة" else "Notifications, exact alarms and floating controls",
+            Icons.Default.Settings, Modifier.fillMaxWidth().testTag("settings_permissions"), group = WorkspaceGroup.LANGUAGE, onClick = onOpenPermissions) }
+        item { WorkspaceCard(stringResource(R.string.privacy),
+            if (ar) "كيف يتعامل Shortcut مع البيانات" else "How Shortcut handles data",
+            Icons.Default.Settings, Modifier.fillMaxWidth(), group = WorkspaceGroup.LANGUAGE) { infoDialog = "privacy" } }
+        item { WorkspaceHeading(if (ar) "البيانات والنسخ الاحتياطي" else "Data & backups",
+            if (ar) "تحكم في مهامك وملفاتك المحلية" else "Manage local tasks and files") }
+        item { WorkspaceCard(stringResource(R.string.backup),
+            if (ar) "تصدير المهام والأتمتة أو استعادتها" else "Export or restore tasks and automations",
+            Icons.Default.CollectionsBookmark, Modifier.fillMaxWidth().testTag("settings_backup"), group = WorkspaceGroup.FILES,
+        ) { context.startActivity(Intent(context, BackupTransferActivity::class.java)) } }
+        item { WorkspaceCard(if (ar) "تنظيف الملفات المؤقتة" else "Clean up temporary files",
+            if (ar) "ملفات معالجة قديمة فقط؛ لا يمس الملفات المحفوظة" else "Old working files only; saved files are preserved",
+            Icons.Default.Delete, Modifier.fillMaxWidth(), group = WorkspaceGroup.FILES) { clearTemporary = true } }
+        item { WorkspaceHeading(if (ar) "حول التطبيق" else "About this app",
+            if (ar) "الإصدار $versionName • البناء ${buildNumber ?: "—"}" else "Version $versionName • Build ${buildNumber ?: "—"}") }
+        item { WorkspaceCard(stringResource(R.string.about),
+            if (ar) "معلومات التطبيق" else "App information",
+            Icons.Default.AutoAwesome, Modifier.fillMaxWidth()) { infoDialog = "about" } }
+        item { WorkspaceCard(if (ar) "سجل التحديثات" else "Release notes",
+            if (ar) "اطّلع على تحديثات Shortcut على GitHub" else "See Shortcut updates on GitHub",
+            Icons.Default.ListAlt, Modifier.fillMaxWidth()) { openProjectPage("releases") } }
+        item { WorkspaceCard(stringResource(R.string.report_problem),
+            if (ar) "افتح صفحة المشروع واكتب المشكلة" else "Describe a problem on the project page",
+            Icons.Default.BugReport, Modifier.fillMaxWidth()) { openProjectPage("issues/new") } }
+        item { WorkspaceCard(stringResource(R.string.feedback),
+            if (ar) "شارك اقتراحًا أو راجع الملاحظات الحالية" else "Suggest an improvement or review feedback",
+            Icons.Default.Chat, Modifier.fillMaxWidth()) { openProjectPage("issues") } }
+        item { WorkspaceCard(if (ar) "سجل التنفيذ" else "Execution history",
+            if (ar) "النتائج الأخيرة والتقارير" else "Recent results and reports",
+            Icons.Default.History, Modifier.fillMaxWidth(), onClick = onOpenHistory) }
         if (crashRecord != null) {
             item {
                 ElevatedCard(shape = RoundedCornerShape(26.dp), 
@@ -1377,45 +861,28 @@ private fun SettingsScreen(padding: PaddingValues, onOpenPermissions: () -> Unit
                 }
             }
         }
-        item {
-            ElevatedCard(shape = RoundedCornerShape(26.dp), 
-                onClick = { infoDialog = "privacy" },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(17.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    AccentIcon(Icons.Default.Settings, MaterialTheme.colorScheme.primary)
-                    Text(stringResource(R.string.privacy), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("→", color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-        item {
-            ElevatedCard(shape = RoundedCornerShape(26.dp), 
-                onClick = { infoDialog = "about" },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(17.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    AccentIcon(Icons.Default.AutoAwesome, MaterialTheme.colorScheme.tertiary)
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.about), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            if (ar) "الإصدار $versionName" else "Version $versionName",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+    }
+    if (clearTemporary) {
+        AlertDialog(
+            onDismissRequest = { clearTemporary = false },
+            title = { Text(if (ar) "تنظيف الملفات المؤقتة؟" else "Clean up temporary files?") },
+            text = { Text(if (ar) "تُحذف ملفات العمل التي مضى عليها أكثر من سبعة أيام فقط. لا تُحذف المستندات المحفوظة أو النسخ الاحتياطية."
+                else "Only working files older than seven days are removed. Saved documents and backups are not deleted.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    clearTemporary = false
+                    scope.launch {
+                        val removed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            WorkspaceTemporaryFiles.clean(context.cacheDir)
+                        }
+                        Toast.makeText(context,
+                            if (ar) "الملفات المؤقتة المحذوفة: $removed" else "Temporary files removed: $removed",
+                            Toast.LENGTH_SHORT).show()
                     }
-                    Text("→", color = MaterialTheme.colorScheme.tertiary)
-                }
-            }
-        }
+                }) { Text(if (ar) "تنظيف" else "Clean") }
+            },
+            dismissButton = { TextButton(onClick = { clearTemporary = false }) { Text(if (ar) "إلغاء" else "Cancel") } },
+        )
     }
 
     infoDialog?.let { dialog ->
@@ -1572,13 +1039,6 @@ private fun PermissionCard(title: String, description: String, granted: Boolean,
             if (action != null) Button(onClick = action) { Text(stringResource(R.string.allow_permission)) }
         }
     }
-}
-
-private fun repeatText(repeat: RepeatOption, ar: Boolean): String = when (repeat) {
-    RepeatOption.ONCE -> if (ar) "مرة واحدة" else "Once"
-    RepeatOption.DAILY -> if (ar) "يوميًا" else "Daily"
-    RepeatOption.WEEKDAYS -> if (ar) "أيام العمل" else "Weekdays"
-    RepeatOption.WEEKLY -> if (ar) "أسبوعيًا" else "Weekly"
 }
 
 private fun setAppLocale(tag: String) {
