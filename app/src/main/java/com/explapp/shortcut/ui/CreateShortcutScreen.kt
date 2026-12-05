@@ -47,12 +47,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -90,25 +92,36 @@ fun CreateShortcutScreen(
         appsLoaded = true
     }
     val alarmManager = remember(context) { context.getSystemService(AlarmManager::class.java) }
-    val stableId = remember(initial?.id) { initial?.id ?: UUID.randomUUID().toString() }
+    val stableId = rememberSaveable(initial?.id) { initial?.id ?: UUID.randomUUID().toString() }
 
-    var name by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
-    var selectedApp by remember(initial?.id, apps) {
-        mutableStateOf(initial?.let { current -> apps.firstOrNull { it.packageName == current.packageName } ?: InstalledApp(current.name, current.packageName) })
+    var name by rememberSaveable(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var selectedPackage by rememberSaveable(initial?.id) { mutableStateOf(initial?.packageName.orEmpty()) }
+    var selectedAppLabel by rememberSaveable(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    val selectedApp = selectedPackage.takeIf(String::isNotEmpty)?.let { packageName ->
+        apps.firstOrNull { it.packageName == packageName } ?: InstalledApp(selectedAppLabel, packageName)
     }
-    var hour by remember(initial?.id) { mutableIntStateOf(initial?.hour ?: 7) }
-    var minute by remember(initial?.id) { mutableIntStateOf(initial?.minute ?: 30) }
-    var repeat by remember(initial?.id) { mutableStateOf(initial?.repeat ?: RepeatOption.ONCE) }
-    var weeklyDayIso by remember(initial?.id) { mutableStateOf(initial?.weeklyDayIso) }
-    var showAppPicker by remember { mutableStateOf(false) }
+    var hour by rememberSaveable(initial?.id) { mutableIntStateOf(initial?.hour ?: 7) }
+    var minute by rememberSaveable(initial?.id) { mutableIntStateOf(initial?.minute ?: 30) }
+    var repeat by rememberSaveable(initial?.id) { mutableStateOf(initial?.repeat ?: RepeatOption.ONCE) }
+    var weeklyDayIso by rememberSaveable(initial?.id) { mutableStateOf(initial?.weeklyDayIso) }
+    var showAppPicker by rememberSaveable { mutableStateOf(false) }
     var pendingSave by remember { mutableStateOf<ScheduledAppShortcut?>(null) }
 
     fun finishPendingSave() {
-        pendingSave?.let(onSave)
+        val confirmed = pendingSave ?: return
         pendingSave = null
+        onSave(confirmed)
     }
 
     val exactAlarmLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (pendingSave == null) {
+            Toast.makeText(context,
+                if (ar) "تم الاحتفاظ بالمسودة. اضغط «حفظ» للمتابعة."
+                else "Your draft is still here. Tap Save to continue.",
+                Toast.LENGTH_SHORT,
+            ).show()
+            return@rememberLauncherForActivityResult
+        }
         val exactGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
         if (!exactGranted) {
             Toast.makeText(
@@ -131,6 +144,14 @@ fun CreateShortcutScreen(
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (pendingSave == null) {
+            Toast.makeText(context,
+                if (ar) "تم الاحتفاظ بالمسودة. اضغط «حفظ» للمتابعة."
+                else "Your draft is still here. Tap Save to continue.",
+                Toast.LENGTH_SHORT,
+            ).show()
+            return@rememberLauncherForActivityResult
+        }
         if (!granted) {
             Toast.makeText(
                 context,
@@ -191,7 +212,7 @@ fun CreateShortcutScreen(
                 }
             }
         }
-        item { OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.shortcut_name)) }, modifier = Modifier.fillMaxWidth(), singleLine = true) }
+        item { OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.shortcut_name)) }, modifier = Modifier.fillMaxWidth().testTag("shortcut_draft_name"), singleLine = true) }
         item {
             BuilderSectionCard(title = stringResource(R.string.choose_app), subtitle = selectedApp?.label ?: if (ar) "ابحث عن التطبيق المثبت على جهازك" else "Search installed apps on your phone", accent = MaterialTheme.colorScheme.secondary) {
                 Button(onClick = { showAppPicker = true }, modifier = Modifier.fillMaxWidth()) { Text(selectedApp?.label ?: stringResource(R.string.choose_app), fontWeight = FontWeight.Bold) }
@@ -241,13 +262,13 @@ fun CreateShortcutScreen(
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TextButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.cancel)) }
-                Button(onClick = ::saveWithNeededPermissions, enabled = model.isValid(), modifier = Modifier.weight(1f)) { Text(stringResource(R.string.save), fontWeight = FontWeight.Bold) }
+                Button(onClick = ::saveWithNeededPermissions, enabled = model.isValid() && pendingSave == null, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.save), fontWeight = FontWeight.Bold) }
             }
         }
     }
 
     if (showAppPicker) {
-        var query by remember { mutableStateOf("") }
+        var query by rememberSaveable { mutableStateOf("") }
         val filteredApps = remember(apps, query) { AppSearch.filter(apps, query) }
         AlertDialog(
             onDismissRequest = { showAppPicker = false },
@@ -264,7 +285,12 @@ fun CreateShortcutScreen(
                         Text(stringResource(R.string.no_apps_found), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else LazyColumn(modifier = Modifier.height(390.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         items(filteredApps, key = { it.packageName }) { app ->
-                            TextButton(onClick = { selectedApp = app; if (name.isBlank()) name = app.label; showAppPicker = false }, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = {
+                                selectedPackage = app.packageName
+                                selectedAppLabel = app.label
+                                if (name.isBlank()) name = app.label
+                                showAppPicker = false
+                            }, modifier = Modifier.fillMaxWidth()) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     runCatching { context.packageManager.getApplicationIcon(app.packageName).toBitmap(48, 48).asImageBitmap() }.getOrNull()?.let { Image(bitmap = it, contentDescription = null, modifier = Modifier.size(34.dp)) }
                                     Text(app.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)

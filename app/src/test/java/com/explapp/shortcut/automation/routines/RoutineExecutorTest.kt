@@ -167,7 +167,8 @@ class RoutineExecutorTest {
         ).execute(routine)
 
         assertEquals(emptyList<RoutineActionType>(), seen)
-        assertEquals(RoutineRunStatus.SUCCESS, result.status)
+        assertEquals(RoutineRunStatus.SKIPPED, result.status)
+        assertEquals(RoutineRunReason.CONDITION, result.reason)
         assertEquals(0, result.actionResults.size)
     }
     @Test

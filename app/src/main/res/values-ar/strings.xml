@@ -102,4 +102,8 @@
     <string name="advanced_disclosure_body">الأتمتة المتقدمة منفصلة عن الأدوات العادية في النسخة Standard ولا تحتاجها ميزات الصور أو PDF أو OCR أو QR أو ZIP أو وقت الاستخدام أو الرسائل المجدولة.</string>
     <string name="agree_and_open_settings">فتح الإعدادات</string>
     <string name="unlock_template_note">لا يسمح Android للتطبيقات العادية بتشغيل Wi‑Fi أو إيقافه مباشرة، لذلك يستخدم «الاختصارات» أدوات النظام الرسمية.</string>
+    <string name="scheduled_notification_disabled">فعّل إشعارات شورت كت وفئة المهام المجدولة من إعدادات أندرويد.</string>
+    <string name="scheduled_notification_failed">تعذّر إنشاء إشعار المهمة. راجع إعدادات الإشعارات وحاول مرة أخرى.</string>
+    <string name="scheduled_app_missing">التطبيق المجدول غير مثبت أو لا يمكن فتحه.</string>
+    <string name="scheduled_message_prepared_fallback_detail">الإرسال التلقائي عبر تيليجرام غير متاح. افتح الرسالة الجاهزة من إشعارها.</string>
 </resources>

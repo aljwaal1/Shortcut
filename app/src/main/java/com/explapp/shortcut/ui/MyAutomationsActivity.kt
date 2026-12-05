@@ -77,6 +77,7 @@ import java.util.Calendar
 import java.util.Locale
 import com.explapp.shortcut.automation.routines.AutomationRoutine
 import com.explapp.shortcut.automation.routines.RoutineAction
+import com.explapp.shortcut.automation.routines.toTaskExecutionResult
 import com.explapp.shortcut.automation.routines.RoutineActionType
 import com.explapp.shortcut.automation.routines.RoutineCatalog
 import com.explapp.shortcut.automation.routines.RoutineCondition
@@ -569,10 +570,7 @@ private fun MyAutomationsScreen(
                                                         progressRefresh++
                                                         if (!capturesScreen) Toast.makeText(
                                                             context,
-                                                            (if (ar) "حالة التشغيل الأولية: " else "Initial execution: ") + result.status.name +
-                                                                (if (result.status == com.explapp.shortcut.automation.routines.RoutineRunStatus.PREPARED) {
-                                                                    if (ar) " — بانتظار نتيجة التصوير أو الموافقة" else " — waiting for capture or approval"
-                                                                } else ""),
+                                                            result.toTaskExecutionResult(ar).let { if (ar) it.summaryAr else it.summaryEn },
                                                             Toast.LENGTH_LONG,
                                                         ).show()
                                                     }
@@ -592,10 +590,7 @@ private fun MyAutomationsScreen(
                                             progressRefresh++
                                             if (!capturesScreen) Toast.makeText(
                                                 context,
-                                                (if (ar) "حالة التشغيل الأولية: " else "Initial execution: ") + result.status.name +
-                                                    (if (result.status == com.explapp.shortcut.automation.routines.RoutineRunStatus.PREPARED) {
-                                                        if (ar) " — بانتظار إكمال التصوير أو الصلاحية" else " — awaiting capture or permission"
-                                                    } else ""),
+                                                result.toTaskExecutionResult(ar).let { if (ar) it.summaryAr else it.summaryEn },
                                                 Toast.LENGTH_LONG,
                                             ).show()
                                         }
@@ -636,6 +631,7 @@ internal fun routineRunLabel(running: Boolean, lastStatus: String?, ar: Boolean)
     when {
         running -> if (ar) "قيد التنفيذ" else "Running"
         lastStatus == "SUCCESS" -> if (ar) "نجح آخر تشغيل" else "Last run succeeded"
+        lastStatus == "SKIPPED" -> if (ar) "لم يتحقق شرط في آخر تشغيل" else "Last run skipped an unmet condition"
         lastStatus == "FAILED" -> if (ar) "فشل آخر تشغيل" else "Last run failed"
         lastStatus == "UNCERTAIN" -> if (ar) "آخر تشغيل يحتاج مراجعة" else "Last run needs review"
         else -> null

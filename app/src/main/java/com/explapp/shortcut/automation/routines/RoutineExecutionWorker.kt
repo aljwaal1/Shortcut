@@ -70,10 +70,11 @@ class RoutineExecutionWorker(
         )
 
         // RoutineDispatcher records the actual routine result in execution history.
-        // The Worker itself succeeds even when a user-defined action fails; retrying
-        // the whole routine could duplicate actions that already completed.
+        // Never retry the entire routine: actions from it may have already completed.
         val execution = runCatching {
-            RoutineDispatcher(applicationContext).execute(routine, userInitiated = false)
+            RoutineDispatcher(applicationContext).execute(
+                routine, userInitiated = false, isActive = { !isStopped },
+            )
         }
         if (execution.isFailure) {
             reporter.report(
@@ -85,13 +86,12 @@ class RoutineExecutionWorker(
                 ), notifyUser = false,
             )
         }
+        val result = execution.getOrNull()
         val persistedState = RoutineProgressStore(applicationContext).snapshot(routine.id)?.status
-        if (persistedState == RoutineRunStatus.SUCCESS.name &&
-            RoutineWork.shouldDisableAfterAttempt(routine, execution.getOrNull())
+        if (result != null && persistedState == result.status.name &&
+            RoutineWork.shouldDisableAfterAttempt(routine, result)
         ) {
-            runCatching {
-                store.upsert(routine.copy(isEnabled = false, updatedAtMs = System.currentTimeMillis()))
-            }
+            runCatching { store.disableCompletedRevision(routine, System.currentTimeMillis()) }
         }
         // Do not retry completed user actions: network sends may already have succeeded.
         // Unexpected infrastructure failures still surface as a failed worker.
@@ -182,8 +182,9 @@ object RoutineWork {
     internal fun uniqueName(routineId: String): String = "shortcut-routine:$routineId"
 
     internal fun shouldDisableAfterAttempt(routine: AutomationRoutine, result: RoutineRunResult?): Boolean =
-        result?.status == RoutineRunStatus.SUCCESS && routine.trigger.type == RoutineTriggerType.TIME &&
-            routine.trigger.repeat == RoutineRepeat.ONCE
+        (result?.status == RoutineRunStatus.SUCCESS ||
+            (result?.status == RoutineRunStatus.SKIPPED && result.reason == RoutineRunReason.CONDITION)) &&
+            routine.trigger.type == RoutineTriggerType.TIME && routine.trigger.repeat == RoutineRepeat.ONCE
 
     private const val TAG = "shortcut-routine-execution"
 }

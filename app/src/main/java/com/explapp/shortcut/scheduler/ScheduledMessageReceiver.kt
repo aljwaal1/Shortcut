@@ -1,17 +1,11 @@
 package com.explapp.shortcut.scheduler
 
-import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import com.explapp.shortcut.R
 import com.explapp.shortcut.data.MessageStore
 import com.explapp.shortcut.domain.MessageDeliveryMode
@@ -40,33 +34,25 @@ class ScheduledMessageReceiver : BroadcastReceiver() {
             ),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-        val result = when (message.deliveryMode) {
-            MessageDeliveryMode.PREPARED -> {
-                if (showReadyNotification(context, message, openIntent)) {
-                    TaskExecutionResult.prepared(message.name, startedAt)
-                } else {
-                    TaskExecutionResult.failure(
-                        message.name,
-                        "Notification permission is required for scheduled prepared messages",
-                        startedAt,
-                    )
-                }
-            }
-            MessageDeliveryMode.TELEGRAM_BOT_AUTO -> {
-                if (showReadyNotification(context, message, openIntent)) {
-                    TaskExecutionResult.prepared(
-                        message.name,
-                        startedAt,
-                        details = listOf("TELEGRAM_BOT_AUTO = FALLBACK_TO_PREPARED"),
-                    )
-                } else {
-                    TaskExecutionResult.failure(
-                        message.name,
-                        "Telegram Bot auto-send is unavailable and notification permission is required for the prepared fallback",
-                        startedAt,
-                    )
-                }
-            }
+        val delivery = showReadyNotification(context, message, openIntent)
+        val result = when (delivery) {
+            ScheduledNotificationResult.POSTED -> TaskExecutionResult.prepared(
+                message.name,
+                startedAt,
+                details = if (message.deliveryMode == MessageDeliveryMode.TELEGRAM_BOT_AUTO) {
+                    listOf(context.getString(R.string.scheduled_message_prepared_fallback_detail))
+                } else emptyList(),
+            )
+            ScheduledNotificationResult.DISABLED -> TaskExecutionResult.failure(
+                message.name,
+                context.getString(R.string.scheduled_notification_disabled),
+                startedAt,
+            )
+            ScheduledNotificationResult.FAILED -> TaskExecutionResult.failure(
+                message.name,
+                context.getString(R.string.scheduled_notification_failed),
+                startedAt,
+            )
         }
         TaskExecutionReporter(context).report(result)
 
@@ -84,37 +70,34 @@ class ScheduledMessageReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun showReadyNotification(context: Context, message: ScheduledMessage, openIntent: Intent): Boolean {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return false
-
-        val manager = context.getSystemService(NotificationManager::class.java)
+    private fun showReadyNotification(
+        context: Context,
+        message: ScheduledMessage,
+        openIntent: Intent,
+    ): ScheduledNotificationResult {
         val channelId = "scheduled_messages"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(channelId, context.getString(R.string.scheduled_messages), NotificationManager.IMPORTANCE_HIGH),
-            )
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
+        return deliverScheduleNotification(
+            context, channelId, context.getString(R.string.scheduled_messages),
             SchedulerIdentity.requestCode(message.id),
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val appName = context.getString(
-            if (message.platform == MessagePlatform.WHATSAPP) R.string.whatsapp else R.string.telegram,
-        )
-        val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setContentTitle(message.name)
-            .setContentText("${context.getString(R.string.message_ready_fallback)} • $appName")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .build()
-        manager.notify(SchedulerIdentity.requestCode(message.id), notification)
-        return true
+        ) {
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                SchedulerIdentity.requestCode(message.id),
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val appName = context.getString(
+                if (message.platform == MessagePlatform.WHATSAPP) R.string.whatsapp else R.string.telegram,
+            )
+            NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setContentTitle(message.name)
+                .setContentText("${context.getString(R.string.message_ready_fallback)} • $appName")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+        }
     }
 
     companion object {

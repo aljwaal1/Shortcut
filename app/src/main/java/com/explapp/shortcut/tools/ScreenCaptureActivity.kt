@@ -1316,6 +1316,7 @@ class ScreenCaptureService : Service() {
         val result = when (status) {
             TaskExecutionStatus.SUCCESS -> TaskExecutionResult.success(taskName, started, details = details)
             TaskExecutionStatus.PREPARED -> TaskExecutionResult.prepared(taskName, started, details = details)
+            TaskExecutionStatus.SKIPPED -> TaskExecutionResult.skipped(taskName, started, details = details, reason = reason)
             TaskExecutionStatus.FAILURE -> TaskExecutionResult.failure(taskName, reason ?: "Screenshot failed", started, details = details)
         }
         TaskExecutionReporter(applicationContext).report(result)

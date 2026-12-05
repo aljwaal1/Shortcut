@@ -34,6 +34,26 @@ class RoutinePermissionPolicyTest {
     }
 
     @Test
+    fun eventTriggeredHandoffsAskForNotificationPermissionBeforeSaving() {
+        val actions = listOf(
+            RoutineAction(RoutineActionType.OPEN_TOOL, "GIF"),
+            RoutineAction(RoutineActionType.SHARE_TEXT, "sample"),
+            RoutineAction(RoutineActionType.PREPARE_WHATSAPP, "123", "sample"),
+        )
+        for (trigger in listOf(
+            RoutineTriggerType.NFC,
+            RoutineTriggerType.DEVICE_UNLOCKED,
+            RoutineTriggerType.INTERNET_CONNECTED,
+        )) {
+            actions.forEach { action ->
+                assertTrue(RoutinePermissionPolicy.needsNotifications(trigger, listOf(action)))
+                assertFalse(RoutinePermissionPolicy.needsNotifications(RoutineTriggerType.MANUAL, listOf(action)))
+            }
+            assertFalse(RoutinePermissionPolicy.needsNotifications(trigger, listOf(RoutineAction(RoutineActionType.WAIT, "100"))))
+        }
+    }
+
+    @Test
     fun onlyTimeTriggerNeedsExactAlarmAccess() {
         assertTrue(RoutinePermissionPolicy.needsExactAlarm(RoutineTriggerType.TIME))
         assertFalse(RoutinePermissionPolicy.needsExactAlarm(RoutineTriggerType.BATTERY_BELOW))

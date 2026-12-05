@@ -11,13 +11,15 @@ import java.security.MessageDigest
 class RoutineProgressStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("routine_progress_v1", Context.MODE_PRIVATE)
 
-    fun begin(routine: AutomationRoutine): Boolean = prefs.edit()
+    fun begin(routine: AutomationRoutine): Boolean = synchronized(LOCK) {
+        prefs.edit()
         .putString("${routine.id}:state", "IN_FLIGHT")
         .putInt("${routine.id}:index", -1)
         .remove("${routine.id}:last")
         .putBoolean("${routine.id}:cancel", false)
         .putString("${routine.id}:fingerprint", fingerprint(routine))
         .commit()
+    }
 
     private fun fingerprint(routine: AutomationRoutine): String {
         val definition = buildString {
@@ -55,16 +57,24 @@ class RoutineProgressStore(context: Context) {
         return (index + 1).takeIf { it < routine.actions.size }
     }
 
-    fun requestCancel(id: String): Boolean = prefs.edit()
-        .putBoolean("$id:cancel", true)
-        .putString("$id:state", "CANCEL_REQUESTED")
-        .commit()
+    fun requestCancel(id: String): Boolean = synchronized(LOCK) {
+        val current = prefs.getString("$id:state", null)
+        if (current != "IN_FLIGHT" && current != "PREPARED") return@synchronized true
+        prefs.edit()
+            .putBoolean("$id:cancel", true)
+            .putString("$id:state", "CANCEL_REQUESTED")
+            .commit()
+    }
 
     fun isCancelled(id: String): Boolean = prefs.getBoolean("$id:cancel", false)
 
-    fun finish(id: String, status: RoutineRunStatus): Boolean = prefs.edit()
-        .putString("$id:state", status.name)
-        .commit()
+    fun finish(id: String, status: RoutineRunStatus): Boolean = synchronized(LOCK) {
+        prefs.edit().putString("$id:state", status.name).commit()
+    }
+
+    fun finishUnlessCancelled(id: String, status: RoutineRunStatus): Boolean = synchronized(LOCK) {
+        !isCancelled(id) && finish(id, status)
+    }
 
     fun snapshot(id: String): Snapshot? {
         if (!prefs.contains("$id:state")) return null
@@ -77,4 +87,8 @@ class RoutineProgressStore(context: Context) {
     }
 
     data class Snapshot(val status: String, val lastCompletedActionIndex: Int)
+
+    companion object {
+        private val LOCK = Any()
+    }
 }

@@ -37,4 +37,38 @@ class WorkspaceCatalogTest {
         assertEquals("starter:whatsapp", CommandSearch.filter(ar, "جدولة واتساب").first().id)
         assertEquals("starter:telegram", CommandSearch.filter(en, "Schedule Telegram").first().id)
     }
+
+    @Test fun firstUseShelfHasThreeRealToolsAndSavedToolsReplaceSuggestions() {
+        val tools = ToolCatalog.all()
+        val firstUse = WorkspaceCatalog.homeShelf(tools, emptySet(), emptyList())
+        assertEquals(
+            listOf(ToolId.DOCUMENT_SCANNER, ToolId.PDF_MERGE, ToolId.OFFLINE_TRANSLATE),
+            firstUse.suggested.map { it.id },
+        )
+        assertTrue(firstUse.favorites.isEmpty())
+        assertTrue(firstUse.recents.isEmpty())
+
+        val returning = WorkspaceCatalog.homeShelf(
+            tools,
+            setOf(ToolId.PDF_MERGE),
+            listOf(ToolId.PDF_MERGE, ToolId.IMAGE_CROP, ToolId.IMAGE_CROP, ToolId.QR_CREATE),
+        )
+        assertEquals(listOf(ToolId.PDF_MERGE), returning.favorites.map { it.id })
+        assertEquals(listOf(ToolId.IMAGE_CROP, ToolId.QR_CREATE), returning.recents.map { it.id })
+        assertTrue(returning.suggested.isEmpty())
+    }
+
+    @Test fun everyToolHasSpecificBilingualInstructionsAndTaskSearchFindsThem() {
+        val tools = ToolCatalog.all()
+        assertTrue(tools.all { tool ->
+            val group = WorkspaceCatalog.group(tool.id)
+            WorkspaceCatalog.detail(tool.id, true).let { it.isNotBlank() && it != group.detailsAr } &&
+                WorkspaceCatalog.detail(tool.id, false).let { it.isNotBlank() && it != group.detailsEn }
+        })
+        val searchable = tools.map { WorkspaceCatalog.command(it, false) }
+        assertEquals("tool:UNZIP_FILES", CommandSearch.filter(searchable, "extract archive").first().id)
+        assertEquals("tool:IMAGE_CROP", CommandSearch.filter(searchable, "الاحتفاظ به من الصورة").first().id)
+        assertTrue(WorkspaceCatalog.detail(ToolId.PDF_COMPRESS, true).contains("دون تعديل الملف الأصلي"))
+    }
+
 }

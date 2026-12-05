@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,20 +71,33 @@ fun CreateMessageScreen(
     val context = LocalContext.current
     val ar = LocalConfiguration.current.locales[0].language == "ar"
     val alarmManager = remember(context) { context.getSystemService(AlarmManager::class.java) }
-    val stableId = remember(initial?.id) { initial?.id ?: UUID.randomUUID().toString() }
-    var name by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
-    var platform by remember(initial?.id) { mutableStateOf(initial?.platform ?: initialPlatform) }
-    var recipient by remember(initial?.id) { mutableStateOf(initial?.recipient.orEmpty()) }
-    var body by remember(initial?.id) { mutableStateOf(initial?.message.orEmpty()) }
-    var hour by remember(initial?.id) { mutableStateOf((initial?.hour ?: 8).toString()) }
-    var minute by remember(initial?.id) { mutableStateOf("%02d".format(initial?.minute ?: 0)) }
-    var repeat by remember(initial?.id) { mutableStateOf(initial?.repeat ?: RepeatOption.ONCE) }
-    var weeklyDayIso by remember(initial?.id) { mutableStateOf(initial?.weeklyDayIso) }
+    val stableId = rememberSaveable(initial?.id) { initial?.id ?: UUID.randomUUID().toString() }
+    var name by rememberSaveable(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var platform by rememberSaveable(initial?.id) { mutableStateOf(initial?.platform ?: initialPlatform) }
+    var recipient by rememberSaveable(initial?.id) { mutableStateOf(initial?.recipient.orEmpty()) }
+    var body by rememberSaveable(initial?.id) { mutableStateOf(initial?.message.orEmpty()) }
+    var hour by rememberSaveable(initial?.id) { mutableStateOf((initial?.hour ?: 8).toString()) }
+    var minute by rememberSaveable(initial?.id) { mutableStateOf("%02d".format(initial?.minute ?: 0)) }
+    var repeat by rememberSaveable(initial?.id) { mutableStateOf(initial?.repeat ?: RepeatOption.ONCE) }
+    var weeklyDayIso by rememberSaveable(initial?.id) { mutableStateOf(initial?.weeklyDayIso) }
     var pendingSave by remember { mutableStateOf<ScheduledMessage?>(null) }
     var permissionError by remember { mutableStateOf(false) }
 
-    fun finishPendingSave() { pendingSave?.let(onSave); pendingSave = null; permissionError = false }
+    fun finishPendingSave() {
+        val confirmed = pendingSave ?: return
+        pendingSave = null
+        permissionError = false
+        onSave(confirmed)
+    }
     val exactAlarmLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (pendingSave == null) {
+            Toast.makeText(context,
+                if (ar) "تم الاحتفاظ بالمسودة. اضغط «حفظ» للمتابعة."
+                else "Your draft is still here. Tap Save to continue.",
+                Toast.LENGTH_SHORT,
+            ).show()
+            return@rememberLauncherForActivityResult
+        }
         val exactGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
         if (!exactGranted) {
             Toast.makeText(
@@ -102,6 +116,14 @@ fun CreateMessageScreen(
         } else finishPendingSave()
     }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (pendingSave == null) {
+            Toast.makeText(context,
+                if (ar) "تم الاحتفاظ بالمسودة. اضغط «حفظ» للمتابعة."
+                else "Your draft is still here. Tap Save to continue.",
+                Toast.LENGTH_SHORT,
+            ).show()
+            return@rememberLauncherForActivityResult
+        }
         if (granted) {
             requestExactAlarmOrSave()
         } else {
@@ -253,7 +275,7 @@ fun CreateMessageScreen(
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TextButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.cancel)) }
-                Button(onClick = ::saveWithNeededPermissions, enabled = model.isValid(), modifier = Modifier.weight(1f)) { Text(stringResource(R.string.save), fontWeight = FontWeight.Bold) }
+                Button(onClick = ::saveWithNeededPermissions, enabled = model.isValid() && pendingSave == null, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.save), fontWeight = FontWeight.Bold) }
             }
         }
     }

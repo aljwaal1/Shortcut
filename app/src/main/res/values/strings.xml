@@ -102,4 +102,8 @@
     <string name="advanced_disclosure_body">Advanced automation is separate from normal Standard tools and is not required for image, PDF, OCR, QR, ZIP, usage-time or scheduled-message features.</string>
     <string name="agree_and_open_settings">Open settings</string>
     <string name="unlock_template_note">Android does not allow normal apps to switch Wi-Fi on or off directly. Shortcut uses Android system controls instead.</string>
+    <string name="scheduled_notification_disabled">Enable Shortcut notifications and their scheduled task category in Android settings.</string>
+    <string name="scheduled_notification_failed">Android could not create the task notification. Check notification settings and try again.</string>
+    <string name="scheduled_app_missing">The scheduled app is not installed or cannot be opened.</string>
+    <string name="scheduled_message_prepared_fallback_detail">Automatic Telegram delivery was unavailable. Open the prepared message from its notification.</string>
 </resources>

@@ -48,7 +48,7 @@ class TaskExecutionReporter(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun clearHistory() {
+    fun clearHistory() = synchronized(REPORT_LOCK) {
         prefs.edit().remove(KEY_HISTORY).remove(KEY_LAST).apply()
     }
 
@@ -114,6 +114,7 @@ class TaskExecutionReporter(private val context: Context) {
         val successCount = actionRecords.count { it.status == TaskExecutionStatus.SUCCESS }
         val preparedCount = actionRecords.count { it.status == TaskExecutionStatus.PREPARED }
         val failureCount = actionRecords.count { it.status == TaskExecutionStatus.FAILURE }
+        val skippedCount = actionRecords.count { it.status == TaskExecutionStatus.SKIPPED }
         val crash = CrashLogStore(context).last()?.takeIf {
             Instant.ofEpochMilli(it.timestampMs).atZone(zone).toLocalDate() == targetDate
         }
@@ -132,6 +133,7 @@ class TaskExecutionReporter(private val context: Context) {
             appendLine("SUCCESS: $successCount")
             appendLine("PREPARED: $preparedCount")
             appendLine("FAILURE: $failureCount")
+            appendLine("SKIPPED: $skippedCount")
             appendLine("====================================")
 
             if (records.isNotEmpty()) {
@@ -143,7 +145,8 @@ class TaskExecutionReporter(private val context: Context) {
                         val ok = automationRecords.count { it.status == TaskExecutionStatus.SUCCESS }
                         val wait = automationRecords.count { it.status == TaskExecutionStatus.PREPARED }
                         val fail = automationRecords.count { it.status == TaskExecutionStatus.FAILURE }
-                        appendLine("$name: runs=${automationRecords.size}, success=$ok, prepared=$wait, failure=$fail")
+                        val skipped = automationRecords.count { it.status == TaskExecutionStatus.SKIPPED }
+                        appendLine("$name: runs=${automationRecords.size}, success=$ok, prepared=$wait, failure=$fail, skipped=$skipped")
                     }
                 appendLine("====================================")
             }
@@ -154,11 +157,7 @@ class TaskExecutionReporter(private val context: Context) {
             }
 
             records.forEachIndexed { index, item ->
-                val status = when (item.status) {
-                    TaskExecutionStatus.SUCCESS -> "SUCCESS"
-                    TaskExecutionStatus.PREPARED -> "PREPARED"
-                    TaskExecutionStatus.FAILURE -> "FAILURE"
-                }
+                val status = item.status.name
                 val source = item.details
                     .firstOrNull { it.startsWith("RUN_SOURCE = ") }
                     ?.substringAfter("RUN_SOURCE = ")
@@ -188,6 +187,8 @@ class TaskExecutionReporter(private val context: Context) {
                         appendLine("FailedSteps:")
                         failedSteps.forEach { appendLine("  - $it") }
                     }
+                } else if (item.status == TaskExecutionStatus.SKIPPED) {
+                    item.reason?.let { appendLine("SkipReason: $it") }
                 } else if (item.status == TaskExecutionStatus.PREPARED) {
                     appendLine(
                         "State: " +
@@ -232,7 +233,8 @@ class TaskExecutionReporter(private val context: Context) {
     private fun notify(result: TaskExecutionResult) {
         // PREPARED is an intermediate state, not a completed action. Keeping a
         // permanent notification for it makes a finished screenshot look stuck.
-        if (result.status == TaskExecutionStatus.PREPARED) return
+        // An unmet condition is intentionally a quiet no-op, not an alarm.
+        if (result.status == TaskExecutionStatus.PREPARED || result.status == TaskExecutionStatus.SKIPPED) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -259,7 +261,8 @@ class TaskExecutionReporter(private val context: Context) {
         }
         val icon = when (result.status) {
             TaskExecutionStatus.SUCCESS -> android.R.drawable.checkbox_on_background
-            TaskExecutionStatus.PREPARED -> android.R.drawable.ic_popup_sync
+            TaskExecutionStatus.PREPARED,
+            TaskExecutionStatus.SKIPPED -> android.R.drawable.ic_popup_sync
             TaskExecutionStatus.FAILURE -> android.R.drawable.ic_delete
         }
         manager.notify(

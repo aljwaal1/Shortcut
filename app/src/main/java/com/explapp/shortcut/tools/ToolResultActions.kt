@@ -16,19 +16,81 @@ object ToolResultActions {
             activity.finish()
             return
         }
-        AlertDialog.Builder(activity)
+        val dialog = AlertDialog.Builder(activity)
             .setTitle(local(activity, "Operation complete", "اكتملت العملية"))
-            .setMessage(local(activity, "${outputs.size} output file(s) created.", "تم إنشاء ${outputs.size} ملف ناتج."))
-            .setPositiveButton(local(activity, "Share", "مشاركة")) { _, _ -> share(activity, outputs, mime) }
-            .setNeutralButton(local(activity, "Open", "فتح")) { _, _ -> open(activity, outputs.first(), mime) }
+            .setMessage(local(activity,
+                if (outputs.size == 1) "One output file is ready." else "${outputs.size} files are ready.",
+                if (outputs.size == 1) "الملف الناتج جاهز." else "الملفات الناتجة جاهزة (${outputs.size}).",
+            ))
+            .setPositiveButton(local(activity, "Share", "مشاركة"), null)
+            .setNeutralButton(local(activity, "Open", "فتح"), null)
             .setNegativeButton(local(activity, "Done", "تم")) { _, _ -> activity.finish() }
             .setOnCancelListener { activity.finish() }
-            .show()
+            .create()
+        dialog.setOnShowListener {
+            // Keep the result available when the viewer/chooser closes or cannot open the file.
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                share(activity, outputs, mime)
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                choose(activity, outputs, local(activity, "Choose a file to open", "اختر ملفًا لفتحه")) {
+                    open(activity, it, mime)
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    fun openOne(activity: Activity, outputs: List<Uri>) {
+        choose(activity, outputs, local(activity, "Choose a file to open", "اختر ملفًا لفتحه")) {
+            open(activity, it, mimeFor(activity, it))
+        }
+    }
+
+    fun shareOne(activity: Activity, outputs: List<Uri>) {
+        choose(activity, outputs, local(activity, "Choose a file to share", "اختر ملفًا لمشاركته")) {
+            share(activity, listOf(it), mimeFor(activity, it))
+        }
+    }
+
+    private fun choose(activity: Activity, outputs: List<Uri>, title: String, onPick: (Uri) -> Unit) {
+        if (outputs.size == 1) {
+            onPick(outputs.single())
+        } else if (outputs.isNotEmpty()) {
+            val names = outputs.mapIndexed { index, uri ->
+                if (uri.scheme == "file") uri.lastPathSegment ?: "${index + 1}" else {
+                    runCatching {
+                        activity.contentResolver.query(
+                            uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null,
+                        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                    }.getOrNull() ?: uri.lastPathSegment ?: "${index + 1}"
+                }
+            }
+            val duplicateNames = names.groupingBy { it }.eachCount()
+            val labels = names.mapIndexed { index, name ->
+                if (duplicateNames[name] == 1) name else {
+                    // Show the relative parent for files with the same base name in different folders.
+                    val parent = outputs[index].pathSegments.dropLast(1).takeLast(2).joinToString("/")
+                    "$name  •  $parent"
+                }
+            }
+            AlertDialog.Builder(activity)
+                .setTitle(title)
+                .setItems(labels.toTypedArray()) { _, index -> onPick(outputs[index]) }
+                .setNegativeButton(local(activity, "Cancel", "إلغاء"), null)
+                .show()
+        }
+    }
+
+    private fun mimeFor(activity: Activity, uri: Uri): String {
+        val content = deliverableUri(activity, uri) ?: return "application/octet-stream"
+        return runCatching { activity.contentResolver.getType(content) }.getOrNull()
+            ?: "application/octet-stream"
     }
 
     fun share(activity: Activity, outputs: List<Uri>, mime: String) {
         val uris = outputs.mapNotNull { deliverableUri(activity, it) }
-        if (uris.isEmpty()) {
+        if (uris.isEmpty() || uris.size != outputs.size) {
             Toast.makeText(activity, local(activity, "Could not share the generated file", "تعذر مشاركة الملف الناتج"), Toast.LENGTH_LONG).show()
             return
         }

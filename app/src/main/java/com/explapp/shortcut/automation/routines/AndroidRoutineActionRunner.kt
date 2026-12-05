@@ -1,19 +1,15 @@
 package com.explapp.shortcut.automation.routines
 
-import android.Manifest
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.explapp.shortcut.tools.ToolOutputStore
 import java.io.File
-import android.os.Build
 import android.provider.OpenableColumns
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -26,6 +22,8 @@ import com.explapp.shortcut.tools.ScreenCaptureActivity
 import com.explapp.shortcut.tools.PersistentScreenCaptureService
 import com.explapp.shortcut.tools.ToolId
 import com.explapp.shortcut.tools.ToolRouter
+import com.explapp.shortcut.scheduler.ScheduledNotificationResult
+import com.explapp.shortcut.scheduler.deliverScheduleNotification
 import com.explapp.shortcut.usage.AppUsageActivity
 
 class AndroidRoutineActionRunner(
@@ -33,6 +31,7 @@ class AndroidRoutineActionRunner(
     private val userInitiated: Boolean,
     private val routineId: String = "",
     private val routineName: String = "",
+    private val shouldContinue: () -> Boolean = { true },
 ) : RoutineActionRunner {
     private val variables = mutableMapOf<String, String>()
     override fun run(action: RoutineAction): RoutineActionResult = when (action.type) {
@@ -72,7 +71,7 @@ class AndroidRoutineActionRunner(
         }
         RoutineActionType.SHOW_NOTIFICATION -> {
             if (showNotification(local("Shortcut", "الاختصارات"), action.value, null)) RoutineActionResult.success(action)
-            else RoutineActionResult.failure(action, local("Notification permission is required", "يلزم السماح بالإشعارات"))
+            else notificationsUnavailable(action)
         }
     }
 
@@ -80,13 +79,16 @@ class AndroidRoutineActionRunner(
         val delay = action.value.toLongOrNull()?.coerceIn(100L, 60_000L)
             ?: return RoutineActionResult.failure(action, local("Invalid wait time", "مدة الانتظار غير صالحة"))
         return runCatching {
-            Thread.sleep(delay)
-            RoutineActionResult.success(action)
-        }.getOrElse { RoutineActionResult.failure(action, it.message ?: local("Wait failed", "فشل الانتظار")) }
+            if (RoutineWait.complete(delay, shouldContinue)) RoutineActionResult.success(action)
+            else RoutineActionResult.failure(action, local("Wait cancelled", "أُلغي الانتظار"))
+        }.getOrElse {
+            if (it is InterruptedException) Thread.currentThread().interrupt()
+            RoutineActionResult.failure(action, it.message ?: local("Wait failed", "فشل الانتظار"))
+        }
     }
 
     private fun takeScreenshot(action: RoutineAction): RoutineActionResult {
-        val delayMs = action.value.toLongOrNull()?.coerceIn(500L, 10_000L) ?: 3_000L
+        val delayMs = action.value.trim().toLongOrNull()?.coerceIn(500L, 10_000L) ?: 3_000L
         val workflowIntent = Intent(context, ScreenCaptureActivity::class.java)
             .putExtra(ScreenCaptureActivity.EXTRA_CAPTURE_DELAY_MS, delayMs)
             .putExtra(ScreenCaptureActivity.EXTRA_TELEGRAM_BOT_TOKEN, action.parameters["telegramBotToken"].orEmpty())
@@ -116,7 +118,7 @@ class AndroidRoutineActionRunner(
         ) {
             RoutineActionResult.prepared(action, local("Screen-capture consent required", "يلزم تأكيد إذن تصوير الشاشة"))
         } else {
-            RoutineActionResult.failure(action, local("Notification permission is required", "يلزم السماح بالإشعارات"))
+            notificationsUnavailable(action)
         }
     }
 
@@ -268,12 +270,15 @@ class AndroidRoutineActionRunner(
         return if (userInitiated) {
             runCatching {
                 context.startActivity(Intent.createChooser(intent, local("Share text", "مشاركة النص")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                RoutineActionResult.success(action)
+                RoutineActionResult.prepared(action, local(
+                    "Choose an app and complete sharing",
+                    "اختر تطبيق المشاركة وأكمل الإرسال يدويًا",
+                ))
             }.getOrElse { RoutineActionResult.failure(action, it.message ?: local("Could not open sharing", "تعذر فتح المشاركة")) }
         } else {
             if (showNotification(local("Text ready to share", "النص جاهز للمشاركة"), text, intent)) {
                 RoutineActionResult.prepared(action, local("User action required", "يلزم إجراء من المستخدم"))
-            } else RoutineActionResult.failure(action, local("Notification permission is required", "يلزم السماح بالإشعارات"))
+            } else notificationsUnavailable(action)
         }
     }
 
@@ -322,7 +327,7 @@ class AndroidRoutineActionRunner(
         } else {
             if (showNotification(local("File ready to share", "الملف جاهز للمشاركة"), local("Tap to choose where to share it", "اضغط لاختيار جهة المشاركة"), intent)) {
                 RoutineActionResult.prepared(action, local("User action required", "يلزم إجراء من المستخدم"))
-            } else RoutineActionResult.failure(action, local("Notification permission is required", "يلزم السماح بالإشعارات"))
+            } else notificationsUnavailable(action)
         }
     }
 
@@ -369,7 +374,7 @@ class AndroidRoutineActionRunner(
         if (context.packageManager.getLaunchIntentForPackage(action.value) == null) {
             return RoutineActionResult.failure(action, local("Target app is unavailable", "التطبيق المطلوب غير متاح"))
         }
-        val delayMs = action.secondaryValue.toLongOrNull()?.coerceIn(500L, 10_000L) ?: 3_000L
+        val delayMs = action.secondaryValue.trim().toLongOrNull()?.coerceIn(500L, 10_000L) ?: 3_000L
         val usePersistentSession = action.parameters["persistentCapture"].toBoolean()
 
         if (usePersistentSession) {
@@ -444,7 +449,7 @@ class AndroidRoutineActionRunner(
             ) {
                 RoutineActionResult.prepared(action, local("Persistent capture session is inactive", "جلسة التصوير المستمرة غير نشطة"))
             } else {
-                RoutineActionResult.failure(action, local("Notification permission is required", "يلزم السماح بالإشعارات"))
+                notificationsUnavailable(action)
             }
         }
 
@@ -481,7 +486,7 @@ class AndroidRoutineActionRunner(
         ) {
             RoutineActionResult.prepared(action, local("Screen-capture consent required", "يلزم تأكيد إذن تصوير الشاشة"))
         } else {
-            RoutineActionResult.failure(action, local("Notification permission is required", "يلزم السماح بالإشعارات"))
+            notificationsUnavailable(action)
         }
     }
 
@@ -498,7 +503,7 @@ class AndroidRoutineActionRunner(
                     intent = intent,
                 )
             ) RoutineActionResult.prepared(action, local("User action required", "يلزم إجراء من المستخدم"))
-            else RoutineActionResult.failure(action, "Notification permission is required")
+            else notificationsUnavailable(action)
         }
     }
 
@@ -509,7 +514,7 @@ class AndroidRoutineActionRunner(
             return if (showNotification(local("Shortcut action ready", "إجراء الاختصار جاهز"), action.value.ifBlank { action.type.name }, intent)) {
                 RoutineActionResult.prepared(action, local("User action required", "يلزم إجراء من المستخدم"))
             } else {
-                RoutineActionResult.failure(action, local("Notification permission is required", "يلزم السماح بالإشعارات"))
+                notificationsUnavailable(action)
             }
         }
         return runCatching {
@@ -526,35 +531,35 @@ class AndroidRoutineActionRunner(
     private fun local(en: String, ar: String): String =
         if (context.resources.configuration.locales[0].language == "ar") ar else en
 
-    private fun showNotification(title: String, text: String, intent: Intent?): Boolean {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return false
+    private fun notificationsUnavailable(action: RoutineAction): RoutineActionResult =
+        RoutineActionResult.failure(action, local(
+            "Could not post the notification. Check Shortcut’s app and automation notification settings.",
+            "تعذر عرض الإشعار. تحقّق من إعدادات إشعارات تطبيق Shortcut وقناة الأتمتة.",
+        ))
 
-        val manager = context.getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, local("Automation routines", "اختصارات الأتمتة"), NotificationManager.IMPORTANCE_DEFAULT))
-        }
-        val builder = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_menu_manage)
-            .setContentTitle(title)
-            .setContentText(text.take(120))
-            .setAutoCancel(true)
+    private fun showNotification(title: String, text: String, intent: Intent?): Boolean {
         val notificationId = nextNotificationId()
-        if (intent != null) {
-            builder.setContentIntent(
-                PendingIntent.getActivity(
-                    context,
-                    notificationId,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                ),
-            )
-        }
-        return runCatching {
-            manager.notify(notificationId, builder.build())
-            true
-        }.getOrDefault(false)
+        return deliverScheduleNotification(
+            context, CHANNEL, local("Automation routines", "اختصارات الأتمتة"),
+            notificationId, importance = NotificationManager.IMPORTANCE_DEFAULT,
+        ) {
+            val builder = NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_menu_manage)
+                .setContentTitle(title)
+                .setContentText(text.take(120))
+                .setAutoCancel(true)
+            if (intent != null) {
+                builder.setContentIntent(
+                    PendingIntent.getActivity(
+                        context,
+                        notificationId,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    ),
+                )
+            }
+            builder.build()
+        } == ScheduledNotificationResult.POSTED
     }
 
     companion object {

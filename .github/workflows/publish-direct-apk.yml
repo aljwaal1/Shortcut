@@ -1,38 +1,59 @@
-name: Publish direct-download Shortcut APK
+name: Publish verified Shortcut APK
 
 on:
-  push:
-    branches:
-      - feature/android-v1-phase1
-    paths:
-      - .github/workflows/publish-direct-apk.yml
-  workflow_dispatch:
+  workflow_run:
+    workflows: ["Android CI"]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: write
   actions: read
 
+concurrency:
+  group: shortcut-direct-apk-main
+  cancel-in-progress: false
+
 jobs:
   publish:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      - name: Download successful Android CI APK
+      - name: Fetch and verify the exact main build
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
-          mkdir -p dist
-          gh run download 42242654379 --repo "${{ github.repository }}" --name shortcut-debug-apk --dir dist
-          test -s dist/app-debug.apk
-          unzip -t dist/app-debug.apk >/dev/null
-          mv dist/app-debug.apk dist/Shortcut-accounting-2026-11-06.apk
-
-      - name: Publish direct-download prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "shortcut-2026-11-06-accounting-preview" dist/Shortcut-accounting-2026-11-06.apk \
-            --repo "${{ github.repository }}" \
-            --title "Shortcut Android - November 6, 2026 accounting and media preview" \
-            --notes "Built from verified Android CI run 42242654379 (commit 9fe2e8df57873fd7a4cdeaf6dfc13745de19a0bd). Expanded guided accounting calculators, GIF quality presets, PDF splitting improvements, template review screen and redesigned tool cards. Debug-signed APK for on-device preview; further real-device testing is needed." \
-            --target 9fe2e8df57873fd7a4cdeaf6dfc13745de19a0bd \
-            --prerelease
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          mapfile -t names < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.expired == false) | .name' | grep -E '^Shortcut-v[0-9][A-Za-z0-9._-]*-b[0-9]+$')
+          test "${#names[@]}" -eq 1
+          dir="$(mktemp -d)"
+          cd "$dir"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "${names[0]}"
+          apk="${names[0]}.apk"
+          test -s "$apk"
+          grep -Fx "COMMIT=$SOURCE_SHA" build-info.txt
+          grep -Fx "RUN_ID=$RUN_ID" build-info.txt
+          grep -Fx "SIGNING=debug" build-info.txt
+          test "$(sha256sum "$apk")" = "$(cat SHA256SUMS)"
+          unzip -t "$apk" >/dev/null
+          tag="android-$SOURCE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "The immutable release already exists; not overwriting it."
+            exit 0
+          fi
+          gh release create "$tag" "$apk" SHA256SUMS build-info.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --prerelease \
+            --title "${names[0]} (Android test build)" \
+            --notes "Exact main build from Android CI run $RUN_ID. Debug signature; updates require the same signer."

@@ -44,43 +44,30 @@ class RoutineDispatcher(private val context: Context) {
         .filter { RoutineTriggerMatcher.matches(it, event) }
         .map { execute(it, userInitiated = false) }
 
-    fun execute(routine: AutomationRoutine, userInitiated: Boolean, resumeSafeWaits: Boolean = false): RoutineRunResult {
+    fun execute(
+        routine: AutomationRoutine,
+        userInitiated: Boolean,
+        resumeSafeWaits: Boolean = false,
+        isActive: () -> Boolean = { true },
+    ): RoutineRunResult {
         val startedAt = System.currentTimeMillis()
-        if (!runningRoutineIds.add(routine.id)) {
-            val finishedAt = System.currentTimeMillis()
-            runCatching {
-                TaskExecutionReporter(context).report(
-                    com.explapp.shortcut.execution.TaskExecutionResult.failure(
-                        routine.name,
-                        "Another run of this routine is already in progress; duplicate request rejected",
-                        startedAt,
-                        details = listOf(
-                            "EVENT = CONCURRENT_RUN_REJECTED",
-                            "RUN_SOURCE = " + if (userInitiated) "MANUAL" else "SCHEDULED",
-                            "ROUTINE_ID = ${routine.id}",
-                        ),
-                    ),
-                )
-            }
-            // Duplicate dispatch is skipped; do not add a misleading PREPARED record.
-            return RoutineRunResult(
-                routineId = routine.id,
-                routineName = routine.name,
-                status = RoutineRunStatus.PREPARED,
-                actionResults = emptyList(),
-                startedAtMs = startedAt,
-                finishedAtMs = finishedAt,
+        val ar = context.resources.configuration.locales[0].language == "ar"
+        fun terminal(status: RoutineRunStatus, reason: RoutineRunReason) =
+            RoutineRunResult(
+                routine.id, routine.name, status, emptyList(), startedAt,
+                System.currentTimeMillis(), reason,
             )
+
+        if (!isActive()) return terminal(RoutineRunStatus.FAILED, RoutineRunReason.CANCELLED)
+        if (!runningRoutineIds.add(routine.id)) {
+            return terminal(RoutineRunStatus.SKIPPED, RoutineRunReason.DUPLICATE)
         }
 
         return try {
             val progress = RoutineProgressStore(context)
             val resumeIndex = if (resumeSafeWaits) progress.safeResumeIndex(routine) else null
             if (resumeSafeWaits && resumeIndex == null) {
-                return RoutineRunResult(
-                    routine.id, routine.name, RoutineRunStatus.FAILED,
-                    emptyList(), startedAt, System.currentTimeMillis(),
-                )
+                return terminal(RoutineRunStatus.FAILED, RoutineRunReason.UNCERTAIN)
             }
             if (!resumeSafeWaits) {
                 // A scheduled dispatch must not erase an uncertain checkpoint from a
@@ -104,23 +91,18 @@ class RoutineDispatcher(private val context: Context) {
                             ),
                         )
                     }
-                    return RoutineRunResult(
-                        routine.id, routine.name, RoutineRunStatus.FAILED,
-                        emptyList(), startedAt, System.currentTimeMillis(),
-                    )
+                    return terminal(RoutineRunStatus.FAILED, RoutineRunReason.UNCERTAIN)
                 }
                 if (!progress.begin(routine)) {
-                    return RoutineRunResult(
-                        routine.id, routine.name, RoutineRunStatus.FAILED,
-                        emptyList(), startedAt, System.currentTimeMillis(),
-                    )
+                    return terminal(RoutineRunStatus.FAILED, RoutineRunReason.STORAGE)
                 }
             }
+            val shouldContinue = { isActive() && !progress.isCancelled(routine.id) }
             var checkpointWriteFailed = false
             var executorCrashed = false
             val result = runCatching {
                 RoutineExecutor(
-                    AndroidRoutineActionRunner(context, userInitiated, routine.id, routine.name),
+                    AndroidRoutineActionRunner(context, userInitiated, routine.id, routine.name, shouldContinue),
                     AndroidRoutineConditionEvaluator(context),
                     onProgress = { index, status ->
                         if (!progress.record(routine.id, index, status)) {
@@ -128,24 +110,19 @@ class RoutineDispatcher(private val context: Context) {
                             error("Unable to persist automation progress")
                         }
                     },
-                    shouldContinue = { !progress.isCancelled(routine.id) },
+                    shouldContinue = shouldContinue,
                     startIndex = resumeIndex ?: 0,
                 ).execute(routine, startedAtMs = startedAt)
             }.getOrElse { _ ->
                 executorCrashed = true
-                RoutineRunResult(
-                    routineId = routine.id,
-                    routineName = routine.name,
-                    status = RoutineRunStatus.FAILED,
-                    actionResults = emptyList(),
-                    startedAtMs = startedAt,
-                    finishedAtMs = System.currentTimeMillis(),
-                )
+                terminal(RoutineRunStatus.FAILED, RoutineRunReason.INTERRUPTED)
             }
             // Preserve IN_FLIGHT after a checkpoint write failure: the last action
             // may already have produced an external effect before persistence failed.
             // Marking it FAILED would incorrectly allow a fresh replay.
-            if (!checkpointWriteFailed && !executorCrashed && !progress.isCancelled(routine.id) && !progress.finish(routine.id, result.status)) {
+            if (!checkpointWriteFailed && !executorCrashed && shouldContinue() &&
+                !progress.finishUnlessCancelled(routine.id, result.status)
+            ) {
                 // Leave the persisted IN_FLIGHT state intact when the final status
                 // cannot be committed. Never imply durable completion.
                 checkpointWriteFailed = true
@@ -154,15 +131,18 @@ class RoutineDispatcher(private val context: Context) {
             // CANCEL_REQUESTED for review instead of overwriting it with SUCCESS.
             // An unexpected executor crash can occur after an irreversible action.
             // Keep the durable checkpoint uncertain rather than authorizing replay.
-            val durableResult = if (checkpointWriteFailed || executorCrashed || progress.isCancelled(routine.id)) {
-                result.copy(status = RoutineRunStatus.FAILED)
-            } else result
-            val historyResult = durableResult.toTaskExecutionResult().copy(
+            val durableResult = when {
+                !shouldContinue() -> result.copy(status = RoutineRunStatus.FAILED, reason = RoutineRunReason.CANCELLED)
+                checkpointWriteFailed -> result.copy(status = RoutineRunStatus.FAILED, reason = RoutineRunReason.STORAGE)
+                else -> result
+            }
+            val taskResult = durableResult.toTaskExecutionResult(ar)
+            val historyResult = taskResult.copy(
                 details = listOf(
                     "RUN_SOURCE = " + if (userInitiated) "MANUAL" else "SCHEDULED",
                     "ROUTINE_ID = ${routine.id}",
                     "CHECKPOINT_STATE = ${progress.snapshot(routine.id)?.status ?: "UNKNOWN"}",
-                ) + durableResult.toTaskExecutionResult().details,
+                ) + taskResult.details,
             )
             // Reporting is diagnostic only: a history storage failure must not
             // turn an already executed external action into a retryable crash.

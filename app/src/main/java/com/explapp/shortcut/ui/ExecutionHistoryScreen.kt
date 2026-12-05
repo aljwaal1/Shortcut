@@ -86,6 +86,7 @@ fun ExecutionHistoryScreen(padding: PaddingValues) {
                 FilterChip(selected = filter == null, onClick = { filter = null }, label = { Text(if (ar) "الكل" else "All") })
                 FilterChip(selected = filter == TaskExecutionStatus.SUCCESS, onClick = { filter = TaskExecutionStatus.SUCCESS }, label = { Text(if (ar) "ناجح" else "Success") })
                 FilterChip(selected = filter == TaskExecutionStatus.PREPARED, onClick = { filter = TaskExecutionStatus.PREPARED }, label = { Text(if (ar) "جاهزة" else "Prepared") })
+                FilterChip(selected = filter == TaskExecutionStatus.SKIPPED, onClick = { filter = TaskExecutionStatus.SKIPPED }, label = { Text(if (ar) "لم تُنفّذ" else "Skipped") })
                 FilterChip(selected = filter == TaskExecutionStatus.FAILURE, onClick = { filter = TaskExecutionStatus.FAILURE }, label = { Text(if (ar) "فاشل" else "Failure") })
             }
         }
@@ -100,10 +101,13 @@ fun ExecutionHistoryScreen(padding: PaddingValues) {
                 }
             }
         }
-        items(records, key = { "${it.finishedAtMs}-${it.taskName}-${it.status}" }) { result ->
+        // Two actions can finish in the same millisecond with the same name.
+        // Stateless history cards can safely use Compose's unique position keys.
+        items(records) { result ->
             val (accent, prefix) = when (result.status) {
                 TaskExecutionStatus.SUCCESS -> Color(0xFF1B9C68) to "✅ "
                 TaskExecutionStatus.PREPARED -> MaterialTheme.colorScheme.tertiary to "📨 "
+                TaskExecutionStatus.SKIPPED -> MaterialTheme.colorScheme.onSurfaceVariant to "⏭ "
                 TaskExecutionStatus.FAILURE -> MaterialTheme.colorScheme.error to "❌ "
             }
             ElevatedCard(

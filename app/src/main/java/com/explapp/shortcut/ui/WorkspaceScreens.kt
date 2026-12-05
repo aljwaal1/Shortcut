@@ -217,10 +217,10 @@ private fun ToolWorkspaceCard(
 internal fun WorkspaceHome(
     padding: PaddingValues, ar: Boolean, query: String, onQuery: (String) -> Unit, searchRequest: Int, onSearchRequested: () -> Unit,
     matches: List<CommandItem>, onMatch: (CommandItem) -> Unit,
-    favorites: Set<ToolId>, favoriteTools: List<ShortcutTool>, recents: List<ShortcutTool>,
+    favorites: Set<ToolId>, shelf: WorkspaceCatalog.HomeShelf,
     latestTitle: String?, latestDetail: String, onHistory: () -> Unit,
     onGroup: (WorkspaceGroup) -> Unit, onOpen: (ToolId) -> Unit, onFavorite: (ToolId) -> Unit,
-    onCreate: () -> Unit,
+    onCreate: () -> Unit, onBrowse: () -> Unit, onExitSearch: (() -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
@@ -239,15 +239,37 @@ internal fun WorkspaceHome(
                 WorkspaceHeading("Shortcut", if (ar) "أدواتك ومهامك اليومية في مكان واحد" else "Tools and routines for your day")
             }
             item {
-                OutlinedTextField(
-                    value = query, onValueChange = onQuery, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).testTag("workspace_search"),
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    label = { Text(if (ar) "ابحث في الأدوات والأتمتة والقوالب" else "Search tools, automations and templates") },
-                    trailingIcon = if (query.isBlank()) null else {
-                        { TextButton(onClick = { onQuery("") }) { Text(if (ar) "مسح" else "Clear") } }
-                    },
-                )
+                val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onExitSearch != null) {
+                        IconButton(
+                            onClick = {
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                                onExitSearch()
+                            },
+                            modifier = Modifier.testTag("workspace_search_back"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, if (ar) "رجوع إلى الأدوات" else "Back to tools")
+                        }
+                    }
+                    OutlinedTextField(
+                        value = query, onValueChange = onQuery, singleLine = true,
+                        modifier = Modifier.weight(1f).focusRequester(focusRequester).testTag("workspace_search"),
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        label = { Text(if (ar) "ابحث في Shortcut" else "Search Shortcut") },
+                        placeholder = { Text(if (ar) "مثال: دمج PDF" else "Example: merge PDF") },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = {
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                        }),
+                        trailingIcon = if (query.isBlank()) null else {
+                            { TextButton(onClick = { onQuery("") }) { Text(if (ar) "مسح" else "Clear") } }
+                        },
+                    )
+                }
             }
             if (query.isNotBlank()) {
                 if (matches.isEmpty()) item {
@@ -262,6 +284,14 @@ internal fun WorkspaceHome(
                     }
                     WorkspaceCard(result.label, label, icon, Modifier.fillMaxWidth()) { onMatch(result) }
                 }
+            } else if (onExitSearch != null) {
+                item {
+                    WorkspaceHeading(
+                        if (ar) "ما الذي تريد إنجازه؟" else "What would you like to do?",
+                        if (ar) "ابحث بكلمة مثل «إكسل» أو «تصوير شاشة»، بالعربية أو الإنجليزية."
+                        else "Search for a task like “merge PDF” or “screen recording,” in English or Arabic.",
+                    )
+                }
             } else {
                 item {
                     Button(onClick = onCreate, modifier = Modifier.fillMaxWidth().testTag("workspace_create")) {
@@ -269,24 +299,44 @@ internal fun WorkspaceHome(
                         Text(if (ar) "إنشاء أتمتة" else "Create automation", Modifier.padding(start = 6.dp))
                     }
                 }
-                item { WorkspaceHeading(if (ar) "الأقسام" else "Categories", if (ar) "ست طرق للوصول للأداة المناسبة" else "Six organized tool categories") }
+                item {
+                    TextButton(onClick = onBrowse, modifier = Modifier.testTag("workspace_browse_tools")) {
+                        Text(if (ar) "تصفّح كل الأدوات" else "Browse all tools")
+                    }
+                }
+                if (shelf.suggested.isNotEmpty()) {
+                    item {
+                        WorkspaceHeading(
+                            if (ar) "ابدأ بمهمة" else "Start with a task",
+                            if (ar) "اختر أداة وافتحها مباشرة." else "Open a tool and get started.",
+                        )
+                    }
+                    items(shelf.suggested, key = { "suggested:${it.id.name}" }) { tool ->
+                        ToolWorkspaceCard(tool, ar, favorites, Modifier.fillMaxWidth(), onOpen, onFavorite)
+                    }
+                }
+                if (shelf.favorites.isNotEmpty()) {
+                    item { WorkspaceHeading(if (ar) "المفضلة" else "Favorites", if (ar) "الأدوات التي حفظتها" else "Your starred tools") }
+                    items(shelf.favorites, key = { "favorite:${it.id.name}" }) { tool ->
+                        ToolWorkspaceCard(tool, ar, favorites, Modifier.fillMaxWidth(), onOpen, onFavorite)
+                    }
+                }
+                if (shelf.recents.isNotEmpty()) {
+                    item { WorkspaceHeading(if (ar) "المستخدمة مؤخرًا" else "Recently used", if (ar) "أعد فتح أداة استخدمتها" else "Reopen a tool you used") }
+                    items(shelf.recents, key = { "recent:${it.id.name}" }) { tool ->
+                        ToolWorkspaceCard(tool, ar, favorites, Modifier.fillMaxWidth(), onOpen, onFavorite)
+                    }
+                }
+                item {
+                    WorkspaceHeading(
+                        if (ar) "الأقسام" else "Categories",
+                        if (ar) "اضغط النجمة بجانب أي أداة لتظهر في المفضلة."
+                        else "Star a tool to keep it in Favorites.",
+                    )
+                }
                 if (paired) items(WorkspaceGroup.entries.chunked(2)) { CategoryRow(it, ar, onGroup) }
                 else items(WorkspaceGroup.entries, key = { it.name }) { group ->
                     WorkspaceCard(group.title(ar), group.detail(ar), group.icon(), Modifier.fillMaxWidth(), group = group) { onGroup(group) }
-                }
-                item { WorkspaceHeading(if (ar) "المفضلة" else "Favorites", if (ar) "الأدوات المميزة بنجمة" else "Your starred tools") }
-                if (favoriteTools.isEmpty()) item {
-                    Text(if (ar) "اضغط النجمة بجانب أي أداة لتظهر هنا." else "Star a tool to keep it here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                items(favoriteTools, key = { "favorite:${it.id.name}" }) { tool ->
-                    ToolWorkspaceCard(tool, ar, favorites, Modifier.fillMaxWidth(), onOpen, onFavorite)
-                }
-                item { WorkspaceHeading(if (ar) "المستخدمة مؤخرًا" else "Recently used", if (ar) "تابع من حيث توقفت" else "Pick up where you left off") }
-                if (recents.isEmpty()) item {
-                    Text(if (ar) "ستظهر أدواتك بعد فتحها." else "Tools appear here after you open them.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                items(recents, key = { "recent:${it.id.name}" }) { tool ->
-                    ToolWorkspaceCard(tool, ar, favorites, Modifier.fillMaxWidth(), onOpen, onFavorite)
                 }
                 item {
                     WorkspaceCard(
@@ -336,7 +386,7 @@ internal fun WorkspaceCreate(
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, if (ar) "رجوع" else "Back") }
-                WorkspaceHeading(if (ar) "إنشاء أتمتة" else "Create automation", if (ar) "اختر ما تريد أن يحدث" else "Choose what should happen")
+                WorkspaceHeading(if (ar) "إنشاء أتمتة" else "Create automation", if (ar) "ابدأ بمهمة واحدة، أو اجمع عدة خطوات في أتمتة واحدة." else "Start with one task, or combine actions in a multi-step automation.")
             }
         }
         item { WorkspaceCard(if (ar) "أتمتة متعددة الخطوات" else "Multi-step automation",
@@ -356,7 +406,7 @@ internal fun WorkspaceCreate(
             onMessage(com.explapp.shortcut.domain.MessagePlatform.TELEGRAM)
         } }
         item { WorkspaceCard(if (ar) "فتح تطبيق والتقاط الشاشة" else "Open an app and take a screenshot",
-            if (ar) "اختر تطبيقًا واحفظ لقطة مؤرخة" else "Choose an app and save a dated screenshot",
+            if (ar) "اختر التطبيق. قد يطلب أندرويد موافقتك على الالتقاط." else "Choose the app. Android may ask you to approve screen capture.",
             Icons.Default.Image, Modifier.fillMaxWidth(), group = WorkspaceGroup.MEDIA, onClick = onScreenshot) }
     }
 }

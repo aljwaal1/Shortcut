@@ -35,7 +35,8 @@ private fun RoutineRunResult.stepDetails(): List<String> =
         }
     }
 
-fun RoutineRunResult.toTaskExecutionResult(): TaskExecutionResult {
+fun RoutineRunResult.toTaskExecutionResult(ar: Boolean = false): TaskExecutionResult {
+    val outcomeReason = reason?.let { if (ar) it.ar else it.en }
     val details = stepDetails()
     return when (status) {
         RoutineRunStatus.SUCCESS -> TaskExecutionResult.success(
@@ -50,9 +51,18 @@ fun RoutineRunResult.toTaskExecutionResult(): TaskExecutionResult {
             finishedAtMs,
             details,
         )
+        RoutineRunStatus.SKIPPED -> TaskExecutionResult.skipped(
+            routineName,
+            startedAtMs,
+            finishedAtMs,
+            details,
+            outcomeReason,
+        )
         RoutineRunStatus.FAILED -> TaskExecutionResult.failure(
             taskName = routineName,
-            reason = actionResults.firstOrNull { it.status == RoutineActionStatus.FAILED }?.reason ?: "Routine failed",
+            reason = outcomeReason
+                ?: actionResults.firstOrNull { it.status == RoutineActionStatus.FAILED }?.reason
+                ?: if (ar) "فشل تنفيذ الأتمتة" else "Automation failed",
             startedAtMs = startedAtMs,
             finishedAtMs = finishedAtMs,
             details = details,

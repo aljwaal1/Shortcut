@@ -1,18 +1,14 @@
 package com.explapp.shortcut.ui
 
-import android.Manifest
 import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -89,7 +85,6 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -114,6 +109,7 @@ import com.explapp.shortcut.tools.ToolPreferencesStore
 import com.explapp.shortcut.tools.PersistentScreenCaptureService
 import com.explapp.shortcut.tools.FloatingScreenshotSetupActivity
 import com.explapp.shortcut.tools.FloatingVideoSetupActivity
+import com.explapp.shortcut.scheduler.ScheduleRestore
 import com.explapp.shortcut.scheduler.AndroidAlarmScheduler
 import com.explapp.shortcut.scheduler.AndroidMessageScheduler
 
@@ -140,17 +136,19 @@ fun ShortcutApp() {
     var onboardingComplete by remember {
         mutableStateOf(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ONBOARDING, false))
     }
-    var showBuilder by remember { mutableStateOf(false) }
-    var showMessageBuilder by remember { mutableStateOf<MessagePlatform?>(null) }
-    var editingShortcut by remember { mutableStateOf<ScheduledAppShortcut?>(null) }
-    var editingMessage by remember { mutableStateOf<ScheduledMessage?>(null) }
+    var showBuilder by rememberSaveable { mutableStateOf(false) }
+    var showMessageBuilder by rememberSaveable { mutableStateOf<MessagePlatform?>(null) }
+    var editingShortcutId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingShortcut = shortcuts.firstOrNull { it.id == editingShortcutId }
+    val editingMessage = messages.firstOrNull { it.id == editingMessageId }
     var showPermissions by rememberSaveable { mutableStateOf(false) }
     val workspace = rememberSaveableStateHolder()
     BackHandler(showPermissions || editingShortcut != null || editingMessage != null || showBuilder || showMessageBuilder != null) {
         when {
             showPermissions -> showPermissions = false
-            editingShortcut != null -> editingShortcut = null
-            editingMessage != null -> editingMessage = null
+            editingShortcut != null -> editingShortcutId = null
+            editingMessage != null -> editingMessageId = null
             showBuilder -> showBuilder = false
             else -> showMessageBuilder = null
         }
@@ -214,11 +212,22 @@ fun ShortcutApp() {
         onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(Unit) {
-        shortcuts.filter { it.isEnabled }.forEach { shortcut ->
-            runCatching { scheduler.schedule(shortcut) }
+        val shortcutRestored = shortcuts.filter { it.isEnabled }.map { shortcut ->
+            runCatching { scheduler.schedule(shortcut) }.getOrDefault(false)
         }
-        messages.filter { it.isEnabled }.forEach { message ->
-            runCatching { messageScheduler.schedule(message) }
+        val messageRestored = messages.filter { it.isEnabled }.map { message ->
+            runCatching { messageScheduler.schedule(message) }.getOrDefault(false)
+        }
+        if (false in shortcutRestored || false in messageRestored) {
+            val retryQueued = runCatching { ScheduleRestore.enqueueRetry(context.applicationContext) }.isSuccess
+            val note = if (retryQueued) {
+                if (ar) "تعذّر إعادة جدولة بعض المواعيد. ستتم إعادة المحاولة تلقائيًا."
+                else "Some schedules could not be restored. Shortcut will retry automatically."
+            } else {
+                if (ar) "تعذّر إعادة جدولة بعض المواعيد. افتح المهام المجدولة وراجع إعداداتها."
+                else "Some schedules could not be restored. Open Scheduled tasks and review their settings."
+            }
+            Toast.makeText(context, note, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -233,31 +242,33 @@ fun ShortcutApp() {
         showPermissions -> PermissionsScreen(onBack = { showPermissions = false })
         editingShortcut != null -> CreateShortcutScreen(
             initial = editingShortcut,
-            onCancel = { editingShortcut = null },
+            onCancel = { editingShortcutId = null },
             onSave = { saved ->
                 val persisted = scheduleShortcut(saved)
                 val index = shortcuts.indexOfFirst { it.id == persisted.id }
                 if (index >= 0) shortcuts[index] = persisted else shortcuts.add(persisted)
                 store.save(shortcuts)
-                editingShortcut = null
+                editingShortcutId = null
             },
         )
         editingMessage != null -> CreateMessageScreen(
             initial = editingMessage,
-            initialPlatform = editingMessage?.platform ?: MessagePlatform.WHATSAPP,
-            onCancel = { editingMessage = null },
+            initialPlatform = editingMessage.platform,
+            onCancel = { editingMessageId = null },
             onSave = { saved ->
                 val persisted = scheduleMessage(saved)
                 val index = messages.indexOfFirst { it.id == persisted.id }
                 if (index >= 0) messages[index] = persisted else messages.add(persisted)
                 messageStore.save(messages)
-                editingMessage = null
+                editingMessageId = null
             },
         )
         showBuilder -> CreateShortcutScreen(
             onCancel = { showBuilder = false },
             onSave = { shortcut ->
-                shortcuts.add(scheduleShortcut(shortcut))
+                val persisted = scheduleShortcut(shortcut)
+                val existing = shortcuts.indexOfFirst { it.id == persisted.id }
+                if (existing < 0) shortcuts.add(persisted) else shortcuts[existing] = persisted
                 store.save(shortcuts)
                 showBuilder = false
             },
@@ -266,7 +277,9 @@ fun ShortcutApp() {
             initialPlatform = showMessageBuilder ?: MessagePlatform.WHATSAPP,
             onCancel = { showMessageBuilder = null },
             onSave = { message ->
-                messages.add(scheduleMessage(message))
+                val persisted = scheduleMessage(message)
+                val existing = messages.indexOfFirst { it.id == persisted.id }
+                if (existing < 0) messages.add(persisted) else messages[existing] = persisted
                 messageStore.save(messages)
                 showMessageBuilder = null
             },
@@ -277,8 +290,8 @@ fun ShortcutApp() {
                 messages = messages,
                 onCreateShortcut = { showBuilder = true },
                 onCreateMessage = { showMessageBuilder = it },
-                onEditShortcut = { editingShortcut = it },
-                onEditMessage = { editingMessage = it },
+                onEditShortcut = { editingShortcutId = it.id },
+                onEditMessage = { editingMessageId = it.id },
                 onOpenPermissions = { showPermissions = true },
             )
         }
@@ -292,7 +305,7 @@ private fun OnboardingScreen(onDone: () -> Unit) {
         R.string.onboarding_title_2 to R.string.onboarding_body_2,
         R.string.onboarding_title_3 to R.string.onboarding_body_3,
     )
-    var page by remember { mutableIntStateOf(0) }
+    var page by rememberSaveable { mutableIntStateOf(0) }
     Column(
         modifier = Modifier.fillMaxSize().safeDrawingPadding()
             .verticalScroll(rememberScrollState()).padding(24.dp),
@@ -359,6 +372,7 @@ private fun MainShell(
     var group by rememberSaveable { mutableStateOf<WorkspaceGroup?>(null) }
     var automation by rememberSaveable { mutableStateOf(AutomationPage.HUB) }
     var query by rememberSaveable { mutableStateOf("") }
+    var searchingFromTools by rememberSaveable { mutableStateOf(false) }
     var homeSearchRequests by remember { mutableIntStateOf(0) }
     var refresh by remember { mutableIntStateOf(0) }
     var favorites by remember { mutableStateOf(preferences.favorites()) }
@@ -397,7 +411,14 @@ private fun MainShell(
     val matches = remember(searchItems, query) { CommandSearch.filter(searchItems, query) }
 
     fun openTools(groupValue: WorkspaceGroup? = null) {
+        searchingFromTools = false
         group = groupValue
+        selected = MainTab.TOOLS
+    }
+    fun closeToolSearch() {
+        searchingFromTools = false
+        query = ""
+        homeSearchRequests = 0
         selected = MainTab.TOOLS
     }
     fun openAutomation(page: AutomationPage) {
@@ -416,7 +437,6 @@ private fun MainShell(
     fun openScheduled() { context.startActivity(Intent(context, ScheduledTasksManagerActivity::class.java)) }
     fun openTool(id: ToolId) {
         recents = preferences.recordRecent(id)
-        if (id == ToolId.MY_AUTOMATIONS) { openAutomation(AutomationPage.HUB); return }
         context.startActivity(ToolRouter.intent(context, id))
     }
     fun toggleFavorite(id: ToolId) { favorites = preferences.toggleFavorite(id) }
@@ -441,8 +461,9 @@ private fun MainShell(
         }
     }
 
-    BackHandler(selected != MainTab.HOME || query.isNotEmpty()) {
+    BackHandler(selected != MainTab.HOME || query.isNotEmpty() || searchingFromTools) {
         when {
+            selected == MainTab.HOME && searchingFromTools -> closeToolSearch()
             selected == MainTab.TOOLS && group != null -> group = null
             selected == MainTab.AUTOMATION && automation != AutomationPage.HUB -> automation = AutomationPage.HUB
             selected != MainTab.HOME -> selected = MainTab.HOME
@@ -457,6 +478,11 @@ private fun MainShell(
                     NavigationBarItem(
                         selected = selected == tab,
                         onClick = {
+                            if (searchingFromTools) {
+                                searchingFromTools = false
+                                query = ""
+                                homeSearchRequests = 0
+                            }
                             if (selected == tab && tab == MainTab.TOOLS) group = null
                             if (selected == tab && tab == MainTab.AUTOMATION) automation = AutomationPage.HUB
                             selected = tab
@@ -478,16 +504,24 @@ private fun MainShell(
             when (selected) {
                 MainTab.HOME -> WorkspaceHome(
                     padding, ar, query, { query = it }, homeSearchRequests, { homeSearchRequests = 0 }, matches, ::selectMatch, favorites,
-                    tools.filter { it.id in favorites }, recents.mapNotNull { id -> tools.firstOrNull { it.id == id } },
+                    WorkspaceCatalog.homeShelf(tools, favorites, recents),
                     latestTitle = latest?.let { if (ar) it.summaryAr else it.summaryEn },
                     latestDetail = if (ar) "آخر تنفيذ • افتح سجل التنفيذ" else "Latest activity • Open execution history",
                     onHistory = { openAutomation(AutomationPage.HISTORY) }, onGroup = ::openTools,
                     onOpen = ::openTool, onFavorite = ::toggleFavorite, onCreate = { openAutomation(AutomationPage.CREATE) },
+                    onBrowse = { openTools() }, onExitSearch = if (searchingFromTools) ::closeToolSearch else null,
                 )
-                MainTab.TOOLS -> WorkspaceTools(
-                    padding, ar, group, tools, favorites, ::openTools, { group = null }, ::openTool, ::toggleFavorite,
-                    onSearch = { selected = MainTab.HOME; homeSearchRequests++ },
-                )
+                MainTab.TOOLS -> states.SaveableStateProvider("tools_${group?.name ?: "categories"}") {
+                    WorkspaceTools(
+                        padding, ar, group, tools, favorites, ::openTools, { group = null }, ::openTool, ::toggleFavorite,
+                        onSearch = {
+                            query = ""
+                            searchingFromTools = true
+                            selected = MainTab.HOME
+                            homeSearchRequests++
+                        },
+                    )
+                }
                 MainTab.AUTOMATION -> {
                     states.SaveableStateProvider("automation_${automation.name}") {
                         when (automation) {
@@ -505,11 +539,17 @@ private fun MainShell(
                                 onScreenshot = { openRoutine(MyAutomationsActivity.MODE_SCREENSHOT) },
                             )
                             AutomationPage.TEMPLATES -> TemplatesScreen(
-                                padding, onCreateShortcut, onCreateMessage,
+                                padding, onCreateShortcut, onCreateMessage, onBack = { automation = AutomationPage.HUB },
                                 onOpenAdvancedTemplates = { openRoutine(MyAutomationsActivity.MODE_TEMPLATES) },
                                 onOpenScreenshotTemplate = { openRoutine(MyAutomationsActivity.MODE_SCREENSHOT) },
                             )
-                            AutomationPage.HISTORY -> ExecutionHistoryScreen(padding)
+                            AutomationPage.HISTORY -> Column(Modifier.fillMaxSize().padding(padding)) {
+                                TextButton(onClick = { automation = AutomationPage.HUB }) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                                    Text(if (ar) "رجوع إلى الأتمتة" else "Back to automation", Modifier.padding(start = 8.dp))
+                                }
+                                ExecutionHistoryScreen(PaddingValues())
+                            }
                         }
                     }
                 }
@@ -532,6 +572,7 @@ private fun TemplatesScreen(
     padding: PaddingValues,
     onCreateShortcut: () -> Unit,
     onCreateMessage: (MessagePlatform) -> Unit,
+    onBack: () -> Unit,
     onOpenAdvancedTemplates: () -> Unit,
     onOpenScreenshotTemplate: () -> Unit,
 ) {
@@ -601,10 +642,15 @@ private fun TemplatesScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            SectionLabel(
-                title = stringResource(R.string.ready_templates),
-                subtitle = if (ar) "ابدأ من قالب جاهز ثم عدله كما تريد" else "Start from a ready template and make it yours",
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, if (ar) "رجوع إلى الأتمتة" else "Back to automation")
+                }
+                SectionLabel(
+                    title = stringResource(R.string.ready_templates),
+                    subtitle = if (ar) "ابدأ من قالب جاهز ثم عدله كما تريد" else "Start from a ready template and make it yours",
+                )
+            }
         }
         item {
             androidx.compose.material3.OutlinedTextField(
@@ -951,7 +997,6 @@ private fun PermissionsScreen(onBack: () -> Unit) {
     val configuration = LocalConfiguration.current
     val ar = configuration.locales[0].language == "ar"
     var refreshKey by remember { mutableIntStateOf(0) }
-    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refreshKey++ }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refreshKey++ }
@@ -960,15 +1005,37 @@ private fun PermissionsScreen(onBack: () -> Unit) {
     }
 
     val notificationsGranted = remember(refreshKey) {
-        Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
     val alarmManager = remember(context) { context.getSystemService(AlarmManager::class.java) }
     val exactAlarmGranted = remember(refreshKey) {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
     }
 
+    val overlayGranted = remember(refreshKey) { Settings.canDrawOverlays(context) }
+    val settingsLabel = if (ar) "فتح إعدادات أندرويد" else "Open Android settings"
+    val permissionDisabled = if (ar) "غير مفعّلة" else "Not enabled"
+
+    fun openPermissionSetting(intent: Intent) {
+        try {
+            context.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(context,
+                if (ar) "تعذّر فتح هذه الصفحة. راجع صفحة Shortcut في إعدادات التطبيقات."
+                else "This settings page is unavailable. Open Shortcut in Android’s app settings.",
+                Toast.LENGTH_LONG,
+            ).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(context,
+                if (ar) "لا يسمح الجهاز بفتح هذا الإعداد. راجع إعدادات الجهاز."
+                else "Your device restricts this setting. Check device settings.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
         contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -990,35 +1057,70 @@ private fun PermissionsScreen(onBack: () -> Unit) {
         item {
             PermissionCard(
                 title = stringResource(R.string.notification_permission),
-                description = stringResource(R.string.notification_permission_desc),
+                description = if (ar) "تسمح بعرض النتائج والرسائل الجاهزة وزر «فتح الآن». إذا أوقفتها فلن تظهر هذه التنبيهات."
+                else "Shows task results, prepared messages and the Open now fallback. These alerts won’t appear if notifications are off.",
                 granted = notificationsGranted,
-                action = if (!notificationsGranted && Build.VERSION.SDK_INT >= 33) {
-                    { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                actionLabel = settingsLabel,
+                disabledLabel = permissionDisabled,
+                action = if (!notificationsGranted) {
+                    {
+                        openPermissionSetting(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                        )
+                    }
                 } else null,
             )
         }
         item {
             PermissionCard(
                 title = stringResource(R.string.exact_alarm_permission),
-                description = stringResource(R.string.exact_alarm_permission_desc),
+                description = if (ar) "لتنفيذ المهام في موعدها بدقة. بدونها قد يشغّل أندرويد المهمة في وقت تقريبي."
+                else "Helps tasks run at their exact time. Without it, Android may run the task at an approximate time.",
                 granted = exactAlarmGranted,
+                actionLabel = settingsLabel,
+                disabledLabel = permissionDisabled,
                 action = if (!exactAlarmGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                                Uri.parse("package:${context.packageName}"),
-                            ),
+                        openPermissionSetting(
+                            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")),
                         )
                     }
                 } else null,
             )
         }
+        item {
+            PermissionCard(
+                title = if (ar) "الظهور فوق التطبيقات" else "Display over other apps",
+                description = if (ar) "يسمح بإظهار زر عائم للتصوير والتسجيل. هذا الإذن وحده لا يبدأ التقاط الشاشة."
+                else "Allows the floating screenshot and recording controls to appear. It does not start screen capture by itself.",
+                granted = overlayGranted,
+                actionLabel = settingsLabel,
+                disabledLabel = permissionDisabled,
+                action = if (!overlayGranted) {
+                    {
+                        openPermissionSetting(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
+                        )
+                    }
+                } else null,
+            )
+        }
+        item {
+            WorkspaceHeading(
+                if (ar) "موافقة التقاط الشاشة" else "Screen capture consent",
+                if (ar) "عند بدء الالتقاط، استخدم نافذة أندرويد لتأكيد المشاركة. لا يمكن منحها مسبقًا هنا."
+                else "When you start capturing, confirm sharing in the Android dialog. You can’t grant this ahead of time here.",
+            )
+        }
+
     }
 }
 
 @Composable
-private fun PermissionCard(title: String, description: String, granted: Boolean, action: (() -> Unit)?) {
+private fun PermissionCard(
+    title: String, description: String, granted: Boolean, actionLabel: String,
+    disabledLabel: String, action: (() -> Unit)?,
+) {
     val accent = if (granted) Color(0xFF1B9C68) else MaterialTheme.colorScheme.tertiary
     ElevatedCard(shape = RoundedCornerShape(26.dp), 
         modifier = Modifier.fillMaxWidth(),
@@ -1031,12 +1133,12 @@ private fun PermissionCard(title: String, description: String, granted: Boolean,
             }
             Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                stringResource(if (granted) R.string.permission_granted else R.string.permission_needed),
+                if (granted) stringResource(R.string.permission_granted) else disabledLabel,
                 style = MaterialTheme.typography.labelLarge,
                 color = accent,
                 fontWeight = FontWeight.Bold,
             )
-            if (action != null) Button(onClick = action) { Text(stringResource(R.string.allow_permission)) }
+            if (action != null) Button(onClick = action) { Text(actionLabel) }
         }
     }
 }

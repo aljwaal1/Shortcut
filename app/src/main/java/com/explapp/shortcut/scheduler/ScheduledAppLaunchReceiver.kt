@@ -1,17 +1,12 @@
 package com.explapp.shortcut.scheduler
 
-import android.Manifest
 import android.app.ActivityOptions
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import com.explapp.shortcut.R
 import com.explapp.shortcut.data.ShortcutStore
 import com.explapp.shortcut.domain.RepeatOption
@@ -66,14 +61,22 @@ class ScheduledAppLaunchReceiver : BroadcastReceiver() {
 
         val result = if (launched) {
             TaskExecutionResult.success(shortcut.name, startedAt)
-        } else if (showOpenNowNotification(context, shortcut)) {
-            TaskExecutionResult.prepared(shortcut.name, startedAt)
         } else {
-            TaskExecutionResult.failure(
-                shortcut.name,
-                failureReason ?: "Could not open app and notification fallback is unavailable",
-                startedAt,
-            )
+            when (showOpenNowNotification(context, shortcut)) {
+                ScheduledNotificationResult.POSTED -> TaskExecutionResult.prepared(shortcut.name, startedAt)
+                ScheduledNotificationResult.DISABLED -> TaskExecutionResult.failure(
+                    shortcut.name,
+                    context.getString(R.string.scheduled_notification_disabled),
+                    startedAt,
+                )
+                ScheduledNotificationResult.FAILED -> TaskExecutionResult.failure(
+                    shortcut.name,
+                    if (launchIntent == null) context.getString(R.string.scheduled_app_missing)
+                    else context.getString(R.string.scheduled_notification_failed),
+                    startedAt,
+                    details = listOfNotNull(failureReason),
+                )
+            }
         }
         TaskExecutionReporter(context).report(result)
 
@@ -91,37 +94,33 @@ class ScheduledAppLaunchReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun showOpenNowNotification(context: Context, shortcut: ScheduledAppShortcut): Boolean {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return false
-
+    private fun showOpenNowNotification(
+        context: Context,
+        shortcut: ScheduledAppShortcut,
+    ): ScheduledNotificationResult {
         val launchIntent = context.packageManager.getLaunchIntentForPackage(shortcut.packageName)
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ?: return false
-        val notificationManager = context.getSystemService(NotificationManager::class.java)
+            ?: return ScheduledNotificationResult.FAILED
         val channelId = "scheduled_app_launch"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            notificationManager.createNotificationChannel(
-                NotificationChannel(channelId, context.getString(R.string.scheduled_automations), NotificationManager.IMPORTANCE_HIGH),
-            )
-        }
-        val openPendingIntent = PendingIntent.getActivity(
-            context,
+        return deliverScheduleNotification(
+            context, channelId, context.getString(R.string.scheduled_automations),
             SchedulerIdentity.requestCode(shortcut.id),
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle(shortcut.name)
-            .setContentText(context.getString(R.string.open_now_fallback))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
-            .setContentIntent(openPendingIntent)
-            .build()
-        notificationManager.notify(SchedulerIdentity.requestCode(shortcut.id), notification)
-        return true
+        ) {
+            val openPendingIntent = PendingIntent.getActivity(
+                context,
+                SchedulerIdentity.requestCode(shortcut.id),
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setContentTitle(shortcut.name)
+                .setContentText(context.getString(R.string.open_now_fallback))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(openPendingIntent)
+                .build()
+        }
     }
 
     companion object {

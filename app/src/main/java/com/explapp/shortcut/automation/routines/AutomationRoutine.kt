@@ -114,13 +114,13 @@ data class RoutineAction(
         -> value.isNotBlank() && secondaryValue.isNotBlank()
 
         RoutineActionType.OPEN_APP_SCREENSHOT -> {
-            val delayMs = secondaryValue.takeIf { it.isNotBlank() }?.toLongOrNull() ?: 3_000L
-            value.isNotBlank() && delayMs in 500L..10_000L
+            val delayMs = if (secondaryValue.isBlank()) 3_000L else secondaryValue.trim().toLongOrNull()
+            value.isNotBlank() && delayMs != null && delayMs in 500L..10_000L
         }
 
         RoutineActionType.TAKE_SCREENSHOT -> {
-            val delayMs = value.takeIf { it.isNotBlank() }?.toLongOrNull() ?: 3_000L
-            delayMs in 500L..10_000L
+            val delayMs = if (value.isBlank()) 3_000L else value.trim().toLongOrNull()
+            delayMs != null && delayMs in 500L..10_000L
         }
 
         RoutineActionType.WAIT -> value.toLongOrNull()?.let { it in 100L..60_000L } == true

@@ -66,10 +66,25 @@ jobs:
               print(f"path={target}", file=out)
           PY2
 
+      - name: Verify signature and record exact build provenance
+        shell: bash
+        env:
+          APK_PATH: ${{ steps.apk.outputs.path }}
+        run: |
+          set -euo pipefail
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$apksigner" verify --verbose --print-certs "$APK_PATH"
+          cd "$(dirname "$APK_PATH")"
+          sha256sum "$(basename "$APK_PATH")" > SHA256SUMS
+          printf 'COMMIT=%s\nRUN_ID=%s\nSIGNING=debug\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > build-info.txt
+
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.apk.outputs.artifact }}
-          path: ${{ steps.apk.outputs.path }}
+          path: |
+            ${{ steps.apk.outputs.path }}
+            app/build/outputs/apk/debug/SHA256SUMS
+            app/build/outputs/apk/debug/build-info.txt
           if-no-files-found: error
           retention-days: 90

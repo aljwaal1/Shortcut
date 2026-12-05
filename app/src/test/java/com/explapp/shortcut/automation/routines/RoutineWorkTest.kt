@@ -74,6 +74,12 @@ class RoutineWorkTest {
         assertEquals(false, RoutineWork.shouldDisableAfterAttempt(once, null))
         assertEquals(false, RoutineWork.shouldDisableAfterAttempt(once, outcome(RoutineRunStatus.FAILED)))
         assertEquals(false, RoutineWork.shouldDisableAfterAttempt(once, outcome(RoutineRunStatus.PREPARED)))
+        val conditionSkip = outcome(RoutineRunStatus.SKIPPED).copy(reason = RoutineRunReason.CONDITION)
+        assertEquals(true, RoutineWork.shouldDisableAfterAttempt(once, conditionSkip))
+        assertEquals(false, RoutineWork.shouldDisableAfterAttempt(daily, conditionSkip))
+        assertEquals(false, RoutineWork.shouldDisableAfterAttempt(
+            once, outcome(RoutineRunStatus.SKIPPED).copy(reason = RoutineRunReason.DUPLICATE),
+        ))
     }
 }
 

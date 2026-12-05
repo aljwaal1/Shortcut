@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -67,11 +66,11 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.math.max
 
@@ -86,6 +85,7 @@ class ToolActivity : AppCompatActivity() {
     private var inlineError by mutableStateOf<String?>(null)
     private var fileResult by mutableStateOf<Uri?>(null)
     private var resultText by mutableStateOf<String?>(null)
+    private var extractedOutputs by mutableStateOf<List<Uri>?>(null)
     private val isGuided: Boolean get() = tool in GUIDED_TOOLS
 
     private val guidedFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -95,14 +95,31 @@ class ToolActivity : AppCompatActivity() {
         inlineError = null
         fileResult = null
         resultText = null
+        extractedOutputs = null
     }
 
     private val saveGuidedText = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri == null) return@registerForActivityResult
-        val value = resultText.orEmpty()
+        val value = resultText?.takeIf { it.isNotBlank() } ?: return@registerForActivityResult
+        busy = true
+        inlineError = null
         runBackground(
-            work = { contentResolver.openOutputStream(uri).use { output -> requireNotNull(output).write(value.toByteArray(Charsets.UTF_8)) } },
-            onSuccess = { toast(local("Text saved", "تم حفظ النص")) },
+            work = {
+                val stream = contentResolver.openOutputStream(uri, "w")
+                    ?: throw IOException("The file provider did not open the output")
+                stream.use { it.write(value.toByteArray(Charsets.UTF_8)) }
+            },
+            onSuccess = {
+                busy = false
+                toast(local("Text saved", "تم حفظ النص"))
+            },
+            onFailure = {
+                busy = false
+                inlineError = local(
+                    "Could not save this copy. Choose another location and try again.",
+                    "تعذر حفظ النسخة. اختر مكانًا آخر وحاول مجددًا.",
+                ).also { if (tool == ToolId.IMAGE_OCR) toast(it) }
+            },
         )
     }
 
@@ -207,7 +224,21 @@ class ToolActivity : AppCompatActivity() {
                             enabled = !busy, modifier = Modifier.fillMaxWidth(),
                         ) { androidx.compose.material3.Text(inputTitle) }
                         if (selectedInputs.isEmpty()) {
-                            androidx.compose.material3.Text(local("No files selected.", "لم تختر ملفًا بعد."))
+                            androidx.compose.material3.Text(when (tool) {
+                                ToolId.PDF_TEXT -> local(
+                                    "Choose a PDF with selectable text. For a scanned page, use image text recognition instead.",
+                                    "اختر ملف PDF يحتوي على نص قابل للتحديد. للصفحات الممسوحة، استخدم أداة استخراج النص من الصور.",
+                                )
+                                ToolId.IMAGE_OCR -> local(
+                                    "Choose a clear image with readable text.",
+                                    "اختر صورة واضحة يظهر فيها النص جيدًا.",
+                                )
+                                ToolId.UNZIP_FILES -> local(
+                                    "Choose a ZIP archive. You can open or share the individual files after extraction.",
+                                    "اختر ملف ZIP. بعد فك الضغط يمكنك فتح الملفات المستخرجة أو مشاركتها.",
+                                )
+                                else -> local("No files selected.", "لم تختر ملفًا بعد.")
+                            })
                         } else {
                             androidx.compose.material3.Text(local("${selectedInputs.size} selected", "عدد الملفات المختارة: ${selectedInputs.size}"))
                         }
@@ -228,7 +259,10 @@ class ToolActivity : AppCompatActivity() {
                                     getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Shortcut", value))
                                     toast(local("Copied", "تم النسخ"))
                                 }) { androidx.compose.material3.Text(local("Copy", "نسخ")) }
-                                androidx.compose.material3.OutlinedButton(onClick = { saveGuidedText.launch("Shortcut.txt") }) {
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = { saveGuidedText.launch("Shortcut.txt") },
+                                    enabled = !busy,
+                                ) {
                                     androidx.compose.material3.Text(local("Save text", "حفظ النص"))
                                 }
                                 androidx.compose.material3.OutlinedButton(onClick = {
@@ -237,6 +271,22 @@ class ToolActivity : AppCompatActivity() {
                                         putExtra(Intent.EXTRA_TEXT, value)
                                     }, local("Share", "مشاركة")))
                                 }) { androidx.compose.material3.Text(local("Share", "مشاركة")) }
+                            }
+                        }
+                        extractedOutputs?.let { files ->
+                            if (files.isEmpty()) {
+                                WorkspaceHeading(local("No files to extract", "لا توجد ملفات لاستخراجها"),
+                                    local("The archive is empty or contains folders only.", "الأرشيف فارغ أو يحتوي على مجلدات فقط."))
+                            } else {
+                                WorkspaceHeading(local("Files ready", "الملفات جاهزة"),
+                                    local("Extracted files: ${files.size}. Choose a file to open or share.",
+                                        "الملفات المستخرجة: ${files.size}. اختر ملفًا لفتحه أو مشاركته."))
+                                androidx.compose.material3.OutlinedButton(onClick = { ToolResultActions.openOne(this@ToolActivity, files) }) {
+                                    androidx.compose.material3.Text(local("Open a file", "فتح ملف"))
+                                }
+                                androidx.compose.material3.OutlinedButton(onClick = { ToolResultActions.shareOne(this@ToolActivity, files) }) {
+                                    androidx.compose.material3.Text(local("Share a file", "مشاركة ملف"))
+                                }
                             }
                         }
                         fileResult?.let { uri ->
@@ -261,6 +311,7 @@ class ToolActivity : AppCompatActivity() {
         inlineError = null
         resultText = null
         fileResult = null
+        extractedOutputs = null
         when (tool) {
             ToolId.IMAGE_OCR -> ocr(first)
             ToolId.PDF_TEXT -> extractPdfText(first)
@@ -357,12 +408,13 @@ class ToolActivity : AppCompatActivity() {
     private fun <T> runBackground(
         work: () -> T,
         onSuccess: (T) -> Unit,
+        onFailure: (Throwable) -> Unit = ::showError,
     ) {
         Thread {
             val result = runCatching(work)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                result.onSuccess(onSuccess).onFailure(::showError)
+                result.onSuccess(onSuccess).onFailure(onFailure)
             }
         }.start()
     }
@@ -414,11 +466,9 @@ class ToolActivity : AppCompatActivity() {
                             bitmap.recycle()
                         }
                     }
-                    val output = createOutputUri("Images_${System.currentTimeMillis()}.pdf", "application/pdf", images = false)
-                    contentResolver.openOutputStream(output).use { out ->
-                        pdf.writeTo(requireNotNull(out))
+                    ToolOutputStore(this).write("Images_${System.currentTimeMillis()}.pdf", "application/pdf", images = false) { out ->
+                        pdf.writeTo(out)
                     }
-                    output
                 } finally {
                     pdf.close()
                 }
@@ -431,26 +481,37 @@ class ToolActivity : AppCompatActivity() {
     }
 
     private fun ocr(uri: Uri) {
-        runCatching { InputImage.fromFilePath(this, uri) }
-            .onSuccess { image ->
-                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                    .process(image)
-                    .addOnSuccessListener { showOcrResult(it.text, uri) }
-                    .addOnFailureListener(::showError)
-            }.onFailure(::showError)
+        runBackground(
+            work = { InputImage.fromFilePath(applicationContext, uri) },
+            onSuccess = { image -> recognize(image, imageUri = uri) },
+        )
     }
 
     private fun ocrBitmap(bitmap: Bitmap) {
-        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            .process(InputImage.fromBitmap(bitmap, 0))
-            .addOnSuccessListener {
-                bitmap.recycle()
-                showOcrResult(it.text, allowSearch = true)
-            }
-            .addOnFailureListener {
-                bitmap.recycle()
-                showError(it)
-            }
+        recognize(InputImage.fromBitmap(bitmap, 0), bitmap = bitmap, allowSearch = true)
+    }
+
+    private fun recognize(
+        image: InputImage,
+        imageUri: Uri? = null,
+        bitmap: Bitmap? = null,
+        allowSearch: Boolean = false,
+    ) {
+        val recognizer = runCatching { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+            .getOrElse { failure -> bitmap?.recycle(); showError(failure); return }
+        fun release() {
+            bitmap?.recycle()
+            recognizer.close()
+        }
+        runCatching {
+            recognizer.process(image)
+                .addOnSuccessListener { showOcrResult(it.text, imageUri, allowSearch) }
+                .addOnFailureListener(::showError)
+                .addOnCompleteListener { release() }
+        }.onFailure { failure ->
+            release()
+            showError(failure)
+        }
     }
 
     private fun extractPdfText(uri: Uri) {
@@ -534,13 +595,12 @@ class ToolActivity : AppCompatActivity() {
     private fun zipFiles(uris: List<Uri>) {
         Thread {
             val result = runCatching {
-                val output = createOutputUri(
+                ToolOutputStore(this).write(
                     "Shortcut_${System.currentTimeMillis()}.zip",
                     "application/zip",
                     images = false,
-                )
-                contentResolver.openOutputStream(output).use { raw ->
-                    ZipOutputStream(requireNotNull(raw).buffered()).use { zip ->
+                ) { raw ->
+                    ZipOutputStream(raw.buffered()).use { zip ->
                         val usedNames = mutableSetOf<String>()
                         uris.forEachIndexed { index, uri ->
                             val rawName = queryNameAndSize(uri).first
@@ -564,7 +624,6 @@ class ToolActivity : AppCompatActivity() {
                         }
                     }
                 }
-                output
             }
             runOnUiThread {
                 result.onSuccess {
@@ -582,57 +641,27 @@ class ToolActivity : AppCompatActivity() {
     }
 
     private fun unzip(uri: Uri) {
-        Thread {
-            val result = runCatching {
-                val dir = File(
-                    getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-                    "Unzipped_${System.currentTimeMillis()}",
-                ).apply { mkdirs() }
-                val rootPath = dir.canonicalFile.path
-                var totalBytes = 0L
-                var entryCount = 0
-
-                contentResolver.openInputStream(uri).use { input ->
-                    ZipInputStream(requireNotNull(input).buffered()).use { zip ->
-                        var entry = zip.nextEntry
-                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                        while (entry != null) {
-                            entryCount++
-                            require(entryCount <= MAX_UNZIP_ENTRIES) { "ZIP contains too many entries" }
-
-                            val output = File(dir, entry.name).canonicalFile
-                            require(
-                                output.path == rootPath ||
-                                    output.path.startsWith(rootPath + File.separator),
-                            ) { "Unsafe ZIP entry" }
-
-                            if (entry.isDirectory) {
-                                output.mkdirs()
-                            } else {
-                                output.parentFile?.mkdirs()
-                                FileOutputStream(output).buffered().use { out ->
-                                    while (true) {
-                                        val read = zip.read(buffer)
-                                        if (read <= 0) break
-                                        totalBytes += read
-                                        require(totalBytes <= MAX_UNZIP_BYTES) { "ZIP expands beyond the safety limit" }
-                                        out.write(buffer, 0, read)
-                                    }
-                                }
-                            }
-                            zip.closeEntry()
-                            entry = zip.nextEntry
-                        }
-                    }
-                }
-                dir.absolutePath
-            }
-            runOnUiThread {
-                result.onSuccess {
-                    showTextResult(local("Unzipped to:\n$it", "تم فك الملفات إلى:\n$it"))
-                }.onFailure(::showError)
-            }
-        }.start()
+        runBackground(
+            work = {
+                val storage = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                    ?: throw IOException("File storage is unavailable")
+                val destination = File(storage, "Unzipped_${UUID.randomUUID()}")
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw IOException("The file provider did not open the archive")
+                ZipExtractionJob.extract(input, destination).map(Uri::fromFile)
+            },
+            onSuccess = { files ->
+                extractedOutputs = files
+                busy = false
+            },
+            onFailure = {
+                busy = false
+                inlineError = local(
+                    "Could not extract this archive. Check that it is a valid, unprotected ZIP and there is enough storage.",
+                    "تعذر فك الضغط. تأكد أن ملف ZIP سليم وغير محمي وأن هناك مساحة تخزين كافية.",
+                )
+            },
+        )
     }
 
     private fun promptQr() {
@@ -1043,12 +1072,18 @@ class ToolActivity : AppCompatActivity() {
             setPadding(0, dp(8), 0, dp(12))
         })
         if (imageUri != null) {
-            root.addView(ImageView(this).apply {
-                runCatching { loadScaledBitmap(imageUri, 640) }.onSuccess { setImageBitmap(it) }
+            val preview = ImageView(this).apply {
                 adjustViewBounds = true
                 maxHeight = dp(190)
                 scaleType = ImageView.ScaleType.FIT_CENTER
-            })
+                contentDescription = local("Selected image preview", "معاينة الصورة المختارة")
+            }
+            root.addView(preview)
+            runBackground(
+                work = { loadScaledBitmap(imageUri, 640) },
+                onSuccess = preview::setImageBitmap,
+                onFailure = {}, // The preview is optional; the OCR result is already available.
+            )
         }
         val editor = EditText(this).apply {
             setText(text)
@@ -1070,8 +1105,10 @@ class ToolActivity : AppCompatActivity() {
         if (isGuided) root.addView(Button(this).apply {
             this.text = local("Save text", "حفظ النص")
             setOnClickListener {
-                resultText = editor.text.toString()
-                saveGuidedText.launch("Shortcut-OCR.txt")
+                if (!busy && editor.text.isNotBlank()) {
+                    resultText = editor.text.toString()
+                    saveGuidedText.launch("Shortcut-OCR.txt")
+                }
             }
         })
         root.addView(Button(this).apply {
@@ -1128,43 +1165,15 @@ class ToolActivity : AppCompatActivity() {
         format: Bitmap.CompressFormat,
         quality: Int,
     ): Uri {
-        val uri = createOutputUri(name, mime, images = true)
-        contentResolver.openOutputStream(uri).use { out ->
-            requireNotNull(out)
+        return ToolOutputStore(this).write(name, mime, images = true) { out ->
             check(bitmap.compress(format, quality, out))
         }
-        return uri
     }
 
-    private fun saveBytes(bytes: ByteArray, name: String, mime: String): Uri {
-        val uri = createOutputUri(name, mime, images = mime.startsWith("image/"))
-        contentResolver.openOutputStream(uri).use { out -> requireNotNull(out).write(bytes) }
-        return uri
-    }
-
-    private fun createOutputUri(name: String, mime: String, images: Boolean): Uri {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, if (images) "Pictures/Shortcut" else "Download/Shortcut")
-            }
-            val collection = if (images) MediaStore.Images.Media.EXTERNAL_CONTENT_URI else MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            return requireNotNull(contentResolver.insert(collection, values))
+    private fun saveBytes(bytes: ByteArray, name: String, mime: String): Uri =
+        ToolOutputStore(this).write(name, mime, images = mime.startsWith("image/")) { out ->
+            out.write(bytes)
         }
-
-        val dir = File(
-            getExternalFilesDir(if (images) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOWNLOADS),
-            "Shortcut",
-        ).apply { mkdirs() }
-        val file = File(dir, name)
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DATA, file.absolutePath)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-        }
-        val collection = if (images) MediaStore.Images.Media.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external")
-        return requireNotNull(contentResolver.insert(collection, values))
-    }
 
     private fun showError(t: Throwable) {
         if (isFinishing || isDestroyed) return
@@ -1191,8 +1200,6 @@ class ToolActivity : AppCompatActivity() {
 
     companion object {
         private val GUIDED_TOOLS = setOf(ToolId.IMAGE_OCR, ToolId.PDF_TEXT, ToolId.ZIP_FILES, ToolId.UNZIP_FILES)
-        private const val MAX_UNZIP_ENTRIES = 2_000
-        private const val MAX_UNZIP_BYTES = 1_073_741_824L
         private const val PARKED_LOCATION_MAX_AGE_MS = 15 * 60 * 1000L
         const val EXTRA_TOOL = "tool"
         private const val REQUEST_LOCATION = 3001

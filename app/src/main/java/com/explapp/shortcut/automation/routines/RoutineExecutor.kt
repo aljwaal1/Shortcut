@@ -19,14 +19,21 @@ class RoutineExecutor(
         startedAtMs: Long = System.currentTimeMillis(),
         finishedAtMs: Long? = null,
     ): RoutineRunResult {
-        if (!routine.isEnabled || !routine.isValid() || !RoutineReview.inspect(routine).canRun) {
-            val end = finishedAtMs ?: System.currentTimeMillis()
-            return RoutineRunResult(routine.id, routine.name, RoutineRunStatus.FAILED, emptyList(), startedAtMs, end)
-        }
+        fun withoutActions(status: RoutineRunStatus, reason: RoutineRunReason): RoutineRunResult =
+            RoutineRunResult(
+                routine.id, routine.name, status, emptyList(), startedAtMs,
+                finishedAtMs ?: System.currentTimeMillis(), reason,
+            )
 
+        if (!routine.isEnabled) return withoutActions(RoutineRunStatus.FAILED, RoutineRunReason.DISABLED)
+        if (!routine.isValid() || !RoutineReview.inspect(routine).canRun) {
+            return withoutActions(RoutineRunStatus.FAILED, RoutineRunReason.INVALID)
+        }
+        if (!shouldContinue()) return withoutActions(RoutineRunStatus.FAILED, RoutineRunReason.CANCELLED)
         if (routine.conditions.any { !conditionEvaluator.matches(it) }) {
-            val end = finishedAtMs ?: System.currentTimeMillis()
-            return RoutineRunResult(routine.id, routine.name, RoutineRunStatus.SUCCESS, emptyList(), startedAtMs, end)
+            return if (shouldContinue()) {
+                withoutActions(RoutineRunStatus.SKIPPED, RoutineRunReason.CONDITION)
+            } else withoutActions(RoutineRunStatus.FAILED, RoutineRunReason.CANCELLED)
         }
 
         val results = mutableListOf<RoutineActionResult>()
@@ -41,13 +48,13 @@ class RoutineExecutor(
             val group = routine.actions[index].parameters["parallelGroup"].orEmpty()
             if (group.isNotBlank()) {
                 val batch = routine.actions.drop(index).takeWhile { it.parameters["parallelGroup"] == group }
-                // Only independent WAIT and SHOW_NOTIFICATION actions are admitted by RoutineReview.
+                // Only independent WAIT actions are admitted by RoutineReview.
                 // The Android runner keeps mutable variables and must not be shared for concurrent mutations.
                 val pool = Executors.newFixedThreadPool(batch.size.coerceAtMost(4))
                 val outcomes = try {
                     val jobs = batch.map { item ->
                         pool.submit(Callable {
-                            RoutineRetryPolicy.run(item, runner)
+                            RoutineRetryPolicy.run(item, runner, shouldContinue)
                         })
                     }
                     jobs.mapIndexed { i, job ->
@@ -96,7 +103,7 @@ class RoutineExecutor(
                 screenshotTelegramHandoff = true
             }
 
-            val result = RoutineRetryPolicy.run(action, runner)
+            val result = RoutineRetryPolicy.run(action, runner, shouldContinue)
             results += result
             onProgress(index, result.status)
             if (screenshotTelegramHandoff && result.status == RoutineActionStatus.SUCCESS) {
@@ -117,6 +124,8 @@ class RoutineExecutor(
             index += if (screenshotTelegramHandoff) 2 else 1
         }
 
+        // The last action (or a STOP step) may complete just as the user requests cancellation.
+        cancelled = cancelled || !shouldContinue()
         val status = when {
             cancelled -> RoutineRunStatus.FAILED
             results.any { it.status == RoutineActionStatus.FAILED } -> RoutineRunStatus.FAILED
@@ -130,6 +139,7 @@ class RoutineExecutor(
             actionResults = results,
             startedAtMs = startedAtMs,
             finishedAtMs = finishedAtMs ?: System.currentTimeMillis(),
+            reason = RoutineRunReason.CANCELLED.takeIf { cancelled },
         )
     }
 }

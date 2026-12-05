@@ -6,6 +6,17 @@ import org.junit.Test
 
 class RoutineHistoryMappingTest {
     @Test
+    fun unmetConditionsAreRecordedAsSkippedAndHaveAnArabicExplanation() {
+        val result = RoutineRunResult(
+            "routine", "Name", RoutineRunStatus.SKIPPED, emptyList(), 100L, 200L,
+            RoutineRunReason.CONDITION,
+        )
+        assertEquals(TaskExecutionStatus.SKIPPED, result.toTaskExecutionResult().status)
+        assertEquals(RoutineRunReason.CONDITION.en, result.toTaskExecutionResult().reason)
+        assertEquals(RoutineRunReason.CONDITION.ar, result.toTaskExecutionResult(ar = true).reason)
+    }
+
+    @Test
     fun mapsPreparedRoutineToPreparedHistoryEntry() {
         val result = RoutineRunResult(
             routineId = "r1",

@@ -15,13 +15,24 @@ object RoutineRetryPolicy {
         return action.type == RoutineActionType.WAIT && raw.toIntOrNull() in 0..3
     }
 
-    fun run(action: RoutineAction, runner: RoutineActionRunner): RoutineActionResult {
+    fun run(
+        action: RoutineAction,
+        runner: RoutineActionRunner,
+        shouldContinue: () -> Boolean = { true },
+    ): RoutineActionResult {
         var outcome: RoutineActionResult
         var retries = count(action)
         do {
-            outcome = runCatching { runner.run(action) }
-                .getOrElse { RoutineActionResult.failure(action, it.message ?: it.javaClass.simpleName) }
-            if (outcome.status != RoutineActionStatus.FAILED || retries-- <= 0) return outcome
+            if (!shouldContinue() || Thread.currentThread().isInterrupted) {
+                return RoutineActionResult.failure(action, "Execution stopped")
+            }
+            outcome = runCatching { runner.run(action) }.getOrElse {
+                if (it is InterruptedException) Thread.currentThread().interrupt()
+                RoutineActionResult.failure(action, it.message ?: it.javaClass.simpleName)
+            }
+            if (outcome.status != RoutineActionStatus.FAILED || retries-- <= 0 ||
+                !shouldContinue() || Thread.currentThread().isInterrupted
+            ) return outcome
         } while (true)
     }
 }

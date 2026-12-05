@@ -121,6 +121,14 @@ class RoutineStore(context: Context) {
         save(current)
     }
 
+    fun disableCompletedRevision(expected: AutomationRoutine, timestampMs: Long): Boolean =
+        synchronized(LOCK) {
+            val update = RoutineRevisionPolicy.disableAfterRun(load(), expected, timestampMs)
+                ?: return@synchronized false
+            save(update)
+            true
+        }
+
     fun removeById(id: String) = synchronized(LOCK) {
         // Load and persist the remaining routines before dropping credentials.
         // Doing the reverse can erase unrelated encrypted values during hydration.
