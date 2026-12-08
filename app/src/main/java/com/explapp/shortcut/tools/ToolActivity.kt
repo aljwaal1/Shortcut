@@ -89,7 +89,7 @@ class ToolActivity : AppCompatActivity() {
     private val isGuided: Boolean get() = tool in GUIDED_TOOLS
 
     private val guidedFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isEmpty()) return@registerForActivityResult
+        if (uris.isEmpty() || busy) return@registerForActivityResult
         updateGuidedInputs(if (tool == ToolId.ZIP_FILES) uris.distinct() else uris.take(1))
     }
 
@@ -214,7 +214,7 @@ class ToolActivity : AppCompatActivity() {
                         }
                         androidx.compose.material3.OutlinedButton(
                             onClick = {
-                                guidedFiles.launch(when (tool) {
+                                if (!busy) guidedFiles.launch(when (tool) {
                                     ToolId.PDF_TEXT -> arrayOf("application/pdf")
                                     ToolId.UNZIP_FILES -> arrayOf("application/zip", "application/x-zip-compressed")
                                     ToolId.ZIP_FILES -> arrayOf("*/*")
@@ -245,7 +245,10 @@ class ToolActivity : AppCompatActivity() {
                                 arabic = ar,
                                 busy = busy,
                                 readDisplayName = ::queryGuidedDisplayName,
-                                onRemove = { uri -> updateGuidedInputs(selectedInputs - uri) },
+                                onRemove = { uri ->
+                                    // A click dispatched before recomposition may see the old enabled state.
+                                    if (!busy && uri in selectedInputs) updateGuidedInputs(selectedInputs - uri)
+                                },
                             )
                         }
                         androidx.compose.material3.Button(

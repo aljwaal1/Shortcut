@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -23,6 +24,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class GuidedInputReviewTest {
@@ -55,5 +58,34 @@ class GuidedInputReviewTest {
         composeRule.onNodeWithContentDescription("إزالة مسودة.pdf").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("فاتورة.pdf", substring = true).assertIsDisplayed()
         composeRule.runOnIdle { assertEquals(listOf(11), selection.value) }
+    }
+
+    @Test fun reportsPendingMetadataAndDoesNotAllowRemovalWhileBusy() {
+        val providerCompletion = CountDownLatch(1)
+        try {
+            composeRule.setContent {
+                ShortcutTheme {
+                    GuidedInputReview(
+                        items = listOf(5),
+                        arabic = false,
+                        busy = true,
+                        readDisplayName = {
+                            providerCompletion.await(5, TimeUnit.SECONDS)
+                            "statement.pdf"
+                        },
+                        onRemove = { error("A busy input must not be removable") },
+                    )
+                }
+            }
+            composeRule.onNodeWithText("Reading name for file 1…").assertIsDisplayed()
+            composeRule.onNodeWithContentDescription("Remove File 1").assertIsNotEnabled()
+            providerCompletion.countDown()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodesWithText("statement.pdf").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithContentDescription("Remove statement.pdf").assertIsNotEnabled()
+        } finally {
+            providerCompletion.countDown()
+        }
     }
 }

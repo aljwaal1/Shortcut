@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val INPUT_REVIEW_PAGE_SIZE = 4
+private data class ReadName(val providerName: String?)
 
 /** Review selections before processing without pausing the UI to read provider metadata. */
 @Composable
@@ -53,8 +54,8 @@ internal fun <T : Any> GuidedInputReview(
             )
             items.take(visibleCount).forEachIndexed { index, item ->
                 key(item) {
-                    val providerName by produceState<String?>(null, item) {
-                        value = withContext(Dispatchers.IO) {
+                    val readName by produceState<ReadName?>(null, item) {
+                        value = ReadName(withContext(Dispatchers.IO) {
                             try {
                                 readDisplayName(item)
                             } catch (cancelled: CancellationException) {
@@ -62,16 +63,21 @@ internal fun <T : Any> GuidedInputReview(
                             } catch (_: Exception) {
                                 null
                             }
-                        }
+                        })
                     }
                     val fallback = if (arabic) "ملف ${index + 1}" else "File ${index + 1}"
-                    val label = GuidedInputReviewPolicy.displayName(providerName, fallback)
+                    val label = GuidedInputReviewPolicy.displayName(readName?.providerName, fallback)
+                    val displayLabel = if (readName != null) label else if (arabic) {
+                        "جارٍ قراءة اسم الملف ${index + 1}…"
+                    } else {
+                        "Reading name for file ${index + 1}…"
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            label,
+                            displayLabel,
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
                             maxLines = 2,
