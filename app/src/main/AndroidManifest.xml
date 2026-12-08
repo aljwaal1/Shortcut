@@ -17,6 +17,8 @@
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
 
     <queries>
+        <!-- Discover the installed Android text-to-speech engine for offline reading. -->
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="geo" /></intent>
     </queries>

@@ -10,7 +10,10 @@ import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.View
@@ -57,7 +60,11 @@ class TranslationReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListen
     private var pageCount = 0
     private var translator: Translator? = null
     private var tts: TextToSpeech? = null
-    private var speechReady = false
+    private val speechHandler = Handler(Looper.getMainLooper())
+    private val readerSpeech = ReaderSpeechSession(AndroidReaderSpeechPort { tts }) { locale ->
+        voicePlaybackError(locale)
+    }
+    private lateinit var speechStatus: TextView
     private var modelsReady = false
     private var generation = 0
     private var cachedPdfUri: Uri? = null
@@ -249,6 +256,7 @@ class TranslationReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListen
         val actions = panel(root)
         actions.addView(sectionTitle(label("2. Translate", "٢. الترجمة")))
         languageButton = button(actions, "", "", primaryStyle = false, tag = "reader.direction") {
+            stopReading()
             sourceEnglish = !sourceEnglish
             generation++
             modelsReady = false
@@ -332,7 +340,16 @@ class TranslationReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListen
         listenResult = button(speechActions, "Read translation", "قراءة الترجمة", primaryStyle = false) {
             speak(translatedText.text.toString(), original = false)
         }
-        button(speech, "Stop reading", "إيقاف القراءة", primaryStyle = false) { tts?.stop() }
+        button(speech, "Stop reading", "إيقاف القراءة", primaryStyle = false) {
+            stopReading()
+        }
+        speechStatus = TextView(this).apply {
+            textSize = 14f
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        speech.addView(speechStatus)
 
         val offline = content(actions)
         val offlineActions = content(offline)
@@ -357,7 +374,10 @@ class TranslationReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListen
         )
         updateOffline()
 
-        sourceInput.doAfterTextChanged { updateActions() }
+        sourceInput.doAfterTextChanged {
+            stopReading()
+            updateActions()
+        }
         if (!pdfModeSelected) {
             sourceInput.setText(readerState.original)
             restoreManualResult()
@@ -374,7 +394,7 @@ class TranslationReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListen
             rememberPageOffset()
         }
         generation++
-        tts?.stop()
+        stopReading()
         pdfModeSelected = pdf
         showStatus(label("Choose your source, then translate.", "حدّد المصدر ثم اضغط ترجمة."))
         if (pdf) {
@@ -721,20 +741,79 @@ class TranslationReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListen
     }
 
     private fun speak(text: String, original: Boolean) {
-        if (!speechReady) return showStatus(label("Voice engine not ready", "محرك النطق غير جاهز"))
         if (text.isBlank()) return
-        val useEnglish = if (original) sourceEnglish else !sourceEnglish
-        val locale = if (useEnglish) Locale.ENGLISH else Locale("ar")
-        if (tts?.setLanguage(locale) == TextToSpeech.LANG_MISSING_DATA) {
-            showStatus(label("Install this voice in Android's TTS settings.", "ثبّت هذا الصوت من إعدادات النطق في أندرويد."))
-            return
-        }
-        TranslationReading.chunks(text, 3000).forEachIndexed { index, part ->
-            tts?.speak(part, if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "shortcut_reader_$index")
+        val useEnglish = if (original) sourceEnglish else !(resultSourceEnglish ?: return)
+        val locale = if (useEnglish) Locale.ENGLISH else Locale.forLanguageTag("ar")
+        val limit = TextToSpeech.getMaxSpeechInputLength().coerceIn(1, 3000)
+        when (readerSpeech.start(locale, TranslationReading.chunks(text, limit))) {
+            ReaderSpeechResult.EMPTY, ReaderSpeechResult.STARTED -> setSpeechStatus("")
+            ReaderSpeechResult.NOT_READY -> setSpeechStatus(label(
+                "Android text-to-speech is not ready. Check your device's Text-to-speech output settings and try again.",
+                "محرك النطق في أندرويد غير جاهز. راجع إعدادات إخراج تحويل النص إلى كلام على الجهاز ثم أعد المحاولة.",
+            ))
+            ReaderSpeechResult.NO_OFFLINE_VOICE -> offlineVoiceHelp(locale)
+            ReaderSpeechResult.FAILED -> voicePlaybackError(locale)
         }
     }
 
-    override fun onInit(statusCode: Int) { speechReady = statusCode == TextToSpeech.SUCCESS }
+    private fun setSpeechStatus(message: String) {
+        if (!::speechStatus.isInitialized || isDestroyed) return
+        speechStatus.text = message
+        speechStatus.visibility = if (message.isBlank()) View.GONE else View.VISIBLE
+    }
+
+    private fun stopReading() {
+        readerSpeech.stop()
+        setSpeechStatus("")
+    }
+
+    private fun offlineVoiceHelp(locale: Locale) {
+        val language = if (locale.language == "ar") label("Arabic", "العربية") else label("English", "الإنجليزية")
+        setSpeechStatus(label(
+            "No installed offline $language voice. In Android, open Text-to-speech output and install a voice for $language.",
+            "لا يوجد صوت مثبت للغة $language يعمل دون إنترنت. افتح إعدادات إخراج تحويل النص إلى كلام في أندرويد وثبّت صوتًا للغة $language.",
+        ))
+    }
+
+    private fun voicePlaybackError(locale: Locale) {
+        if (locale.language == "ar") {
+            setSpeechStatus(label(
+                "Android could not play the offline Arabic voice. Check the installed Arabic voice in Text-to-speech output, then try again.",
+                "تعذّر تشغيل الصوت العربي دون إنترنت. تحقق من الصوت العربي المثبّت في إعدادات إخراج تحويل النص إلى كلام، ثم أعد المحاولة.",
+            ))
+        } else {
+            setSpeechStatus(label(
+                "Android could not play the offline English voice. Check the installed English voice and try again.",
+                "تعذّر تشغيل الصوت الإنجليزي دون إنترنت. تحقق من الصوت الإنجليزي المثبّت، ثم أعد المحاولة.",
+            ))
+        }
+    }
+
+    override fun onInit(statusCode: Int) {
+        // Even if initialization reports immediately, wait until the engine
+        // assignment and the activity's view creation have completed.
+        speechHandler.post {
+            val engine = tts ?: return@post
+            if (isDestroyed || statusCode != TextToSpeech.SUCCESS) return@post
+            val listenResult = engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String) = Unit
+                override fun onDone(utteranceId: String) {
+                    speechHandler.post { if (!isDestroyed) readerSpeech.done(utteranceId) }
+                }
+                @Deprecated("Android also provides error codes through onError(String, Int).")
+                override fun onError(utteranceId: String) {
+                    speechHandler.post { if (!isDestroyed) readerSpeech.failed(utteranceId) }
+                }
+                override fun onError(utteranceId: String, errorCode: Int) {
+                    speechHandler.post { if (!isDestroyed) readerSpeech.failed(utteranceId) }
+                }
+                override fun onStop(utteranceId: String, interrupted: Boolean) {
+                    speechHandler.post { if (!isDestroyed) readerSpeech.interrupted(utteranceId) }
+                }
+            })
+            if (listenResult == TextToSpeech.SUCCESS) readerSpeech.ready()
+        }
+    }
 
     private fun rememberPageOffset() {
         if (!pdfModeSelected || pageCount <= 0) return
@@ -760,7 +839,13 @@ class TranslationReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListen
         super.onSaveInstanceState(outState)
     }
 
+    override fun onResume() {
+        super.onResume()
+        readerSpeech.resume()
+    }
+
     override fun onPause() {
+        readerSpeech.pause()
         rememberPageOffset()
         super.onPause()
     }
@@ -768,8 +853,10 @@ class TranslationReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListen
     override fun onDestroy() {
         generation++
         translator?.close()
-        tts?.stop()
+        readerSpeech.pause()
+        speechHandler.removeCallbacksAndMessages(null)
         tts?.shutdown()
+        tts = null
         cachedPdfFile?.delete()
         super.onDestroy()
     }

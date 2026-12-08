@@ -89,13 +89,8 @@ class ToolActivity : AppCompatActivity() {
     private val isGuided: Boolean get() = tool in GUIDED_TOOLS
 
     private val guidedFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isEmpty()) return@registerForActivityResult
-        val list = if (tool == ToolId.ZIP_FILES) uris else uris.take(1)
-        selectedInputs = list
-        inlineError = null
-        fileResult = null
-        resultText = null
-        extractedOutputs = null
+        if (uris.isEmpty() || busy) return@registerForActivityResult
+        updateGuidedInputs(if (tool == ToolId.ZIP_FILES) uris.distinct() else uris.take(1))
     }
 
     private val saveGuidedText = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -211,10 +206,15 @@ class ToolActivity : AppCompatActivity() {
                     ) {
                         androidx.compose.material3.TextButton(onClick = ::finish) { androidx.compose.material3.Text(local("Back", "رجوع")) }
                         WorkspaceHeading(if (ar) definition.titleAr else definition.titleEn, WorkspaceCatalog.detail(tool, ar))
-                        val inputTitle = if (tool == ToolId.ZIP_FILES) local("Choose files", "اختر الملفات") else local("Choose a file", "اختر الملف")
+                        val inputTitle = when {
+                            selectedInputs.isNotEmpty() && tool == ToolId.ZIP_FILES -> local("Replace selected files", "استبدال الملفات المحددة")
+                            selectedInputs.isNotEmpty() -> local("Choose a different file", "اختر ملفًا آخر")
+                            tool == ToolId.ZIP_FILES -> local("Choose files", "اختر الملفات")
+                            else -> local("Choose a file", "اختر الملف")
+                        }
                         androidx.compose.material3.OutlinedButton(
                             onClick = {
-                                guidedFiles.launch(when (tool) {
+                                if (!busy) guidedFiles.launch(when (tool) {
                                     ToolId.PDF_TEXT -> arrayOf("application/pdf")
                                     ToolId.UNZIP_FILES -> arrayOf("application/zip", "application/x-zip-compressed")
                                     ToolId.ZIP_FILES -> arrayOf("*/*")
@@ -240,7 +240,16 @@ class ToolActivity : AppCompatActivity() {
                                 else -> local("No files selected.", "لم تختر ملفًا بعد.")
                             })
                         } else {
-                            androidx.compose.material3.Text(local("${selectedInputs.size} selected", "عدد الملفات المختارة: ${selectedInputs.size}"))
+                            GuidedInputReview(
+                                items = selectedInputs,
+                                arabic = ar,
+                                busy = busy,
+                                readDisplayName = ::queryGuidedDisplayName,
+                                onRemove = { uri ->
+                                    // A click dispatched before recomposition may see the old enabled state.
+                                    if (!busy && uri in selectedInputs) updateGuidedInputs(selectedInputs - uri)
+                                },
+                            )
                         }
                         androidx.compose.material3.Button(
                             onClick = ::executeGuided, enabled = selectedInputs.isNotEmpty() && !busy, modifier = Modifier.fillMaxWidth(),
@@ -303,6 +312,20 @@ class ToolActivity : AppCompatActivity() {
             }
         }
     }
+
+    private fun updateGuidedInputs(inputs: List<Uri>) {
+        selectedInputs = inputs
+        inlineError = null
+        fileResult = null
+        resultText = null
+        extractedOutputs = null
+    }
+
+    private fun queryGuidedDisplayName(uri: Uri): String? =
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
+        }
 
     private fun executeGuided() {
         val first = selectedInputs.firstOrNull() ?: return
