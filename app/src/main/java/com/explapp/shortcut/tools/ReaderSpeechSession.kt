@@ -20,6 +20,14 @@ private fun Locale.readerLanguage(): String = when (language.lowercase(Locale.RO
 internal fun ReaderVoiceChoice.isOfflineFor(locale: Locale): Boolean =
     installed && !networkRequired && this.locale.readerLanguage() == locale.readerLanguage()
 
+internal fun ReaderVoiceChoice.matchesActiveVoice(active: ReaderVoiceChoice?): Boolean =
+    active?.name == name && active.isOfflineFor(locale)
+
+internal fun ReaderVoiceChoice.activateExactVoice(
+    load: () -> Boolean,
+    activeVoice: () -> ReaderVoiceChoice?,
+): Boolean = load() && matchesActiveVoice(activeVoice())
+
 internal fun rankReaderVoices(
     locale: Locale,
     voices: Iterable<ReaderVoiceChoice>,

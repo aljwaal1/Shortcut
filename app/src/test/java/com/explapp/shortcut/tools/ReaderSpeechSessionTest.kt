@@ -1,8 +1,11 @@
 package com.explapp.shortcut.tools
 
 import java.util.Locale
+import java.util.MissingResourceException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ReaderSpeechSessionTest {
@@ -45,6 +48,28 @@ class ReaderSpeechSessionTest {
         )
         assertEquals(listOf("first-exact", "second-exact", "standard-local", "regional-local"),
             rankReaderVoices(arabic, options).map { it.name })
+    }
+
+    @Test fun explicitInstalledArabicVoiceCanLoadEvenWhenLegacyLocaleLookupRejectsIt() {
+        val selected = voice("local-arabic", "ar-XA")
+        // The AOSP locale probe rejects regions whose ISO3 lookup throws.
+        assertThrows(MissingResourceException::class.java) { selected.locale.isO3Country }
+        var active = voice("previous-english", "en-GB")
+        assertTrue(selected.activateExactVoice(
+            load = { active = selected; true },
+            activeVoice = { active },
+        ))
+        assertFalse(selected.activateExactVoice(
+            load = { false },
+            activeVoice = { error("Do not query the active voice after a load failure.") },
+        ))
+        assertFalse(selected.activateExactVoice(
+            load = { true },
+            activeVoice = { voice("previous-english", "en-GB") },
+        ))
+        assertFalse(selected.matchesActiveVoice(voice("local-arabic", "ar-XA", network = true)))
+        assertFalse(selected.matchesActiveVoice(voice("local-arabic", "ar-XA", installed = false)))
+        assertFalse(selected.matchesActiveVoice(null))
     }
 
     @Test fun supportsAnotherArabicRegionWhenOneVoiceIsRejected() {

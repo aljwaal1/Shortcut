@@ -27,12 +27,14 @@ internal class AndroidReaderSpeechPort(
         val tts = engine() ?: return false
         val voice = byName[choice.name] ?: return false
         val selected = runCatching {
-            val available = tts.isLanguageAvailable(voice.locale)
-            val supported = available == TextToSpeech.LANG_AVAILABLE ||
-                available == TextToSpeech.LANG_COUNTRY_AVAILABLE ||
-                available == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
-            supported && tts.setVoice(voice) == TextToSpeech.SUCCESS &&
-                tts.voice?.let { it.name == voice.name && it.choice().isOfflineFor(choice.locale) } == true
+            // Android's locale query requires ISO-3166 country codes. A
+            // listed voice such as ar-XA may load by ID even when that
+            // unrelated query rejects its region. Use the explicit load
+            // result and read it back; never use the prior default voice.
+            choice.activateExactVoice(
+                load = { tts.setVoice(voice) == TextToSpeech.SUCCESS },
+                activeVoice = { tts.voice?.choice() },
+            )
         }.getOrDefault(false)
         if (selected) selectedVoice = choice
         return selected
@@ -44,7 +46,7 @@ internal class AndroidReaderSpeechPort(
         val actual = tts.voice?.choice() ?: return false
         // Reconfirm the local voice before each chunk in case the engine
         // changed its active voice while the activity was open.
-        actual.name == expected.name && actual.isOfflineFor(expected.locale) &&
+        expected.matchesActiveVoice(actual) &&
             tts.speak(text, TextToSpeech.QUEUE_ADD, null, id) == TextToSpeech.SUCCESS
     }.getOrDefault(false)
 
