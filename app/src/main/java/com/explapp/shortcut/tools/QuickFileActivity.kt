@@ -36,26 +36,24 @@ import com.explapp.shortcut.ui.ShortcutTheme
 import com.explapp.shortcut.ui.WorkspaceHeading
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.MultiFormatWriter
-import java.io.IOException
-import java.util.Locale
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 class QuickFileActivity : AppCompatActivity() {
     private lateinit var tool: ToolId
     private var selectedFiles by mutableStateOf<List<Uri>>(emptyList())
     private var qrText by mutableStateOf("")
     private var busy by mutableStateOf(false)
+    private var completedZipInputs by mutableStateOf(0)
     private var error by mutableStateOf<String?>(null)
     private var output by mutableStateOf<Uri?>(null)
 
     private val filesPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isEmpty()) return@registerForActivityResult
-        if (uris.size > MAX_ZIP_FILES) {
+        if (uris.isEmpty() || busy) return@registerForActivityResult
+        val uniqueUris = uris.distinct()
+        if (uniqueUris.size > MAX_ZIP_FILES) {
             error = local("Choose up to $MAX_ZIP_FILES files.", "اختر ما لا يزيد عن $MAX_ZIP_FILES ملفًا.")
             return@registerForActivityResult
         }
-        selectedFiles = uris
+        selectedFiles = uniqueUris
         output = null
         error = null
     }
@@ -107,9 +105,19 @@ class QuickFileActivity : AppCompatActivity() {
                             ) {
                                 Text(if (selectedFiles.isEmpty()) local("Choose files", "اختر الملفات") else local("Change files", "تغيير الملفات"))
                             }
-                            if (selectedFiles.isNotEmpty()) {
-                                Text(local("Selected files: ${selectedFiles.size}", "الملفات المختارة: ${selectedFiles.size}"))
-                            }
+                            GuidedInputReview(
+                                items = selectedFiles,
+                                arabic = isArabic,
+                                busy = busy,
+                                readDisplayName = ::queryName,
+                                onRemove = { uri ->
+                                    if (!busy) {
+                                        selectedFiles = selectedFiles.filterNot { it == uri }
+                                        output = null
+                                        error = null
+                                    }
+                                },
+                            )
                         }
                         Button(
                             onClick = {
@@ -140,7 +148,14 @@ class QuickFileActivity : AppCompatActivity() {
                         }
                         if (busy) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
-                            Text(local("Creating the file…", "جارٍ إنشاء الملف…"))
+                            val text = if (isQr) local("Creating the file…", "جارٍ إنشاء الملف…")
+                            else if (completedZipInputs == selectedFiles.size) {
+                                local("Finishing and saving the archive…", "جارٍ إنهاء الأرشيف وحفظه…")
+                            } else local(
+                                "Files compressed: $completedZipInputs of ${selectedFiles.size}",
+                                "الملفات المضغوطة: $completedZipInputs من ${selectedFiles.size}",
+                            )
+                            Text(text, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         }
                         error?.let {
                             Text(it, color = MaterialTheme.colorScheme.error,
@@ -180,6 +195,7 @@ class QuickFileActivity : AppCompatActivity() {
     private fun runJob(work: () -> Uri, failureMessage: String) {
         if (busy) return
         busy = true
+        completedZipInputs = 0
         output = null
         error = null
         Thread {
@@ -187,7 +203,19 @@ class QuickFileActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 busy = false
-                result.onSuccess { output = it }.onFailure { error = failureMessage }
+                result.onSuccess { output = it }.onFailure { failure ->
+                    error = when (failure) {
+                        is ZipInputUnavailable -> local(
+                            "Could not read file ${failure.fileNumber}. Open it in your file provider or replace it, then retry.",
+                            "تعذرت قراءة الملف رقم ${failure.fileNumber}. افتحه في تطبيق الملفات أو استبدله، ثم أعد المحاولة.",
+                        )
+                        is ZipInputTooLarge -> local(
+                            "The selected files exceed 512 MB in total. Remove a file and try again.",
+                            "الحجم الإجمالي للملفات يتجاوز 512 ميغابايت. أزل ملفًا وحاول مجددًا.",
+                        )
+                        else -> failureMessage
+                    }
+                }
             }
         }.start()
     }
@@ -210,41 +238,19 @@ class QuickFileActivity : AppCompatActivity() {
 
     private fun createZip(uris: List<Uri>): Uri =
         ToolOutputStore(applicationContext).write("Shortcut_${System.currentTimeMillis()}.zip", "application/zip", false) { raw ->
-            val usedNames = mutableSetOf<String>()
-            var totalBytes = 0L
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            ZipOutputStream(raw.buffered()).use { zip ->
-                uris.forEachIndexed { index, uri ->
-                    val original = queryName(uri).ifBlank { "file_${index + 1}" }
-                    val name = uniqueZipName(ToolOutputNamePolicy.sanitize(original), usedNames)
-                    zip.putNextEntry(ZipEntry(name))
-                    val input = contentResolver.openInputStream(uri) ?: throw IOException("Input file is unavailable")
-                    input.use { source ->
-                        while (true) {
-                            val read = source.read(buffer)
-                            if (read < 0) break
-                            totalBytes += read
-                            if (totalBytes > MAX_ZIP_INPUT_BYTES) throw IOException("Selected files are too large")
-                            zip.write(buffer, 0, read)
-                        }
+            ZipCreationJob.write(
+                output = raw,
+                inputs = uris,
+                readName = ::queryName,
+                open = { contentResolver.openInputStream(it) },
+                sanitize = ToolOutputNamePolicy::sanitize,
+                onCompleted = { count ->
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) completedZipInputs = count
                     }
-                    zip.closeEntry()
-                }
-            }
+                },
+            )
         }
-
-    private fun uniqueZipName(raw: String, used: MutableSet<String>): String {
-        if (used.add(raw.lowercase(Locale.ROOT))) return raw
-        val dot = raw.lastIndexOf('.')
-        val base = if (dot > 0) raw.substring(0, dot) else raw
-        val ext = if (dot > 0) raw.substring(dot) else ""
-        var index = 2
-        while (true) {
-            val candidate = "${base}_${index}${ext}"
-            if (used.add(candidate.lowercase(Locale.ROOT))) return candidate
-            index++
-        }
-    }
 
     private fun queryName(uri: Uri): String {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -253,12 +259,13 @@ class QuickFileActivity : AppCompatActivity() {
         return ""
     }
 
-    private fun local(en: String, ar: String): String = if (resources.configuration.locales[0].language == "ar") ar else en
+    private val isArabic: Boolean get() = resources.configuration.locales[0].language == "ar"
+
+    private fun local(en: String, ar: String): String = if (isArabic) ar else en
 
     companion object {
         const val EXTRA_TOOL = "tool"
         private const val MAX_ZIP_FILES = 250
-        private const val MAX_ZIP_INPUT_BYTES = 512L * 1024L * 1024L
         private const val MAX_RESTORED_QR_TEXT = 20_000
     }
 }
