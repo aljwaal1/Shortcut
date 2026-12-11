@@ -9,6 +9,23 @@ import org.junit.Test
 
 class ZipCreationJobTest {
     @Test
+    fun createdArchiveReopensThroughAppExtractorWithOriginalBilingualBytes() {
+        val content = "رصيد افتتاحي 14561.240\nVerified opening balance\n".encodeToByteArray()
+        val inputs = listOf("كشف حساب.txt" to content, "Empty.csv" to byteArrayOf())
+        val archive = ByteArrayOutputStream()
+        ZipCreationJob.write(archive, inputs, { it.first }, { it.second.inputStream() }, { it })
+        val root = java.nio.file.Files.createTempDirectory("shortcut-zip-preview").toFile()
+        try {
+            val result = ZipExtractionJob.extract(archive.toByteArray().inputStream(), root.resolve("extracted"))
+            assertEquals(inputs.map { it.first }, result.map { it.name })
+            org.junit.Assert.assertArrayEquals(content, result.first().readBytes())
+            assertEquals(0L, result.last().length())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun roundTripsArabicNamesAndBytesAndProgressUsesCompletedEntries() {
         val output = ByteArrayOutputStream()
         val progress = mutableListOf<Int>()

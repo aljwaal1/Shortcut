@@ -21,6 +21,7 @@ internal object ArabicOcrEngine {
         modelFile(context).let { it.isFile && it.length() in MIN_MODEL_BYTES..MAX_MODEL_BYTES }
 
     /** Call from a background worker only. */
+    @Synchronized
     fun download(context: Context) {
         if (available(context)) return
         val destination = modelFile(context)

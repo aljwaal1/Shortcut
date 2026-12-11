@@ -68,10 +68,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import java.util.Locale
 import java.util.UUID
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import kotlin.math.max
 
 class ToolActivity : AppCompatActivity() {
@@ -86,6 +83,8 @@ class ToolActivity : AppCompatActivity() {
     private var fileResult by mutableStateOf<Uri?>(null)
     private var resultText by mutableStateOf<String?>(null)
     private var extractedOutputs by mutableStateOf<List<Uri>?>(null)
+    private var arabicImageOcr by mutableStateOf(false)
+    private var arabicOcrInstalled by mutableStateOf(false)
     private val isGuided: Boolean get() = tool in GUIDED_TOOLS
 
     private val guidedFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -100,7 +99,7 @@ class ToolActivity : AppCompatActivity() {
         inlineError = null
         runBackground(
             work = {
-                val stream = contentResolver.openOutputStream(uri, "w")
+                val stream = contentResolver.openOutputStream(uri, "wt")
                     ?: throw IOException("The file provider did not open the output")
                 stream.use { it.write(value.toByteArray(Charsets.UTF_8)) }
             },
@@ -183,12 +182,18 @@ class ToolActivity : AppCompatActivity() {
         }
         if (isGuided) {
             selectedInputs = savedInstanceState?.getStringArrayList("selected_inputs").orEmpty().map(Uri::parse)
+            if (tool == ToolId.IMAGE_OCR) {
+                arabicImageOcr = savedInstanceState?.getBoolean("arabic_image_ocr")
+                    ?: (resources.configuration.locales[0].language == "ar")
+                arabicOcrInstalled = ArabicOcrEngine.available(this)
+            }
             guidedScreen()
         } else route()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         if (::tool.isInitialized && isGuided) {
+            if (tool == ToolId.IMAGE_OCR) outState.putBoolean("arabic_image_ocr", arabicImageOcr)
             outState.putStringArrayList("selected_inputs", ArrayList(selectedInputs.map(Uri::toString)))
         }
         super.onSaveInstanceState(outState)
@@ -251,8 +256,29 @@ class ToolActivity : AppCompatActivity() {
                                 },
                             )
                         }
+                        if (tool == ToolId.IMAGE_OCR) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = { arabicImageOcr = !arabicImageOcr; inlineError = null },
+                                enabled = !busy,
+                            ) {
+                                androidx.compose.material3.Text(if (arabicImageOcr)
+                                    local("Recognition language: Arabic", "لغة التعرّف: العربية")
+                                else local("Recognition language: English (Latin)", "لغة التعرّف: الإنجليزية (الحروف اللاتينية)"))
+                            }
+                            if (arabicImageOcr && !arabicOcrInstalled) {
+                                androidx.compose.material3.Text(local(
+                                    "Download the Arabic model once. Recognition stays on your device.",
+                                    "نزّل النموذج العربي مرة واحدة. تُعالَج الصور على جهازك دون رفعها.",
+                                ))
+                                androidx.compose.material3.OutlinedButton(onClick = ::installArabicImageOcr, enabled = !busy) {
+                                    androidx.compose.material3.Text(local("Download Arabic model", "تنزيل النموذج العربي"))
+                                }
+                            }
+                        }
                         androidx.compose.material3.Button(
-                            onClick = ::executeGuided, enabled = selectedInputs.isNotEmpty() && !busy, modifier = Modifier.fillMaxWidth(),
+                            onClick = ::executeGuided,
+                            enabled = selectedInputs.isNotEmpty() && !busy &&
+                                (tool != ToolId.IMAGE_OCR || !arabicImageOcr || arabicOcrInstalled), modifier = Modifier.fillMaxWidth(),
                         ) { androidx.compose.material3.Text(local("Run", "تنفيذ")) }
                         if (busy) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -262,7 +288,12 @@ class ToolActivity : AppCompatActivity() {
                             androidx.compose.material3.Text(it, color = androidx.compose.material3.MaterialTheme.colorScheme.error)
                         }
                         resultText?.let { value ->
-                            WorkspaceHeading(local("Result", "النتيجة"), value.ifBlank { local("No text was found.", "لم يُعثر على نص.") })
+                            WorkspaceHeading(local("Result", "النتيجة"), value.ifBlank {
+                                if (tool == ToolId.PDF_TEXT) local(
+                                    "No selectable text was found. If this PDF is scanned, use the translation reader's page OCR or run image OCR on a clear page image.",
+                                    "لم يُعثر على نص قابل للتحديد. إذا كان الملف ممسوحًا، استخرج نص الصفحة من قارئ الترجمة أو استخدم أداة التعرّف على صورة واضحة للصفحة.",
+                                ) else local("No text was found.", "لم يُعثر على نص.")
+                            })
                             if (value.isNotBlank()) {
                                 androidx.compose.material3.OutlinedButton(onClick = {
                                     getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Shortcut", value))
@@ -329,14 +360,14 @@ class ToolActivity : AppCompatActivity() {
 
     private fun executeGuided() {
         val first = selectedInputs.firstOrNull() ?: return
-        if (busy) return
+        if (busy || (tool == ToolId.IMAGE_OCR && arabicImageOcr && !arabicOcrInstalled)) return
         busy = true
         inlineError = null
         resultText = null
         fileResult = null
         extractedOutputs = null
         when (tool) {
-            ToolId.IMAGE_OCR -> ocr(first)
+            ToolId.IMAGE_OCR -> if (arabicImageOcr) ocrArabic(first) else ocr(first)
             ToolId.PDF_TEXT -> extractPdfText(first)
             ToolId.ZIP_FILES -> zipFiles(selectedInputs.toList())
             ToolId.UNZIP_FILES -> unzip(first)
@@ -503,6 +534,55 @@ class ToolActivity : AppCompatActivity() {
         )
     }
 
+    private fun installArabicImageOcr() {
+        if (busy || arabicOcrInstalled) return
+        busy = true
+        inlineError = null
+        runBackground(
+            work = { ArabicOcrEngine.download(applicationContext) },
+            onSuccess = {
+                busy = false
+                arabicOcrInstalled = ArabicOcrEngine.available(this)
+            },
+            onFailure = {
+                busy = false
+                inlineError = local(
+                    "Could not download the Arabic model. Check the connection and try again.",
+                    "تعذر تنزيل النموذج العربي. تحقّق من الاتصال ثم أعد المحاولة.",
+                )
+            },
+        )
+    }
+
+    private fun ocrArabic(uri: Uri) {
+        runBackground(
+            work = {
+                val bitmap = loadScaledBitmap(uri, 2400)
+                val oriented = try {
+                    // Android gallery pixels can require an EXIF rotation or flip.
+                    val exif = contentResolver.openInputStream(uri)?.use { ExifInterface(it) }
+                    val transform = android.graphics.Matrix()
+                    if (exif?.isFlipped == true) transform.postScale(-1f, 1f)
+                    exif?.rotationDegrees?.takeIf { it != 0 }?.let { transform.postRotate(it.toFloat()) }
+                    if (transform.isIdentity) bitmap else Bitmap.createBitmap(bitmap, 0, 0,
+                        bitmap.width, bitmap.height, transform, true)
+                } catch (_: IOException) {
+                    bitmap // Some image providers do not supply EXIF metadata.
+                } catch (failure: Exception) {
+                    bitmap.recycle()
+                    throw failure
+                }
+                try {
+                    ArabicOcrEngine.recognize(applicationContext, oriented)
+                } finally {
+                    if (oriented !== bitmap) oriented.recycle()
+                    bitmap.recycle()
+                }
+            },
+            onSuccess = { showOcrResult(it, imageUri = uri) },
+        )
+    }
+
     private fun ocr(uri: Uri) {
         runBackground(
             work = { InputImage.fromFilePath(applicationContext, uri) },
@@ -543,7 +623,9 @@ class ToolActivity : AppCompatActivity() {
                 PDFBoxResourceLoader.init(applicationContext)
                 contentResolver.openInputStream(uri).use { input ->
                     requireNotNull(input)
-                    PDDocument.load(input).use { document -> PDFTextStripper().getText(document) }
+                    val scratch = com.tom_roush.pdfbox.io.MemoryUsageSetting
+                        .setupTempFileOnly(512L * 1024 * 1024).setTempDir(cacheDir)
+                    PDDocument.load(input, scratch).use { document -> PDFTextStripper().getText(document) }
                 }
             },
             onSuccess = { showTextResult(it) },
@@ -616,51 +698,25 @@ class ToolActivity : AppCompatActivity() {
     }
 
     private fun zipFiles(uris: List<Uri>) {
-        Thread {
-            val result = runCatching {
-                ToolOutputStore(this).write(
-                    "Shortcut_${System.currentTimeMillis()}.zip",
-                    "application/zip",
-                    images = false,
+        runBackground(
+            work = {
+                ToolOutputStore(applicationContext).write(
+                    "Shortcut_${System.currentTimeMillis()}.zip", "application/zip", images = false,
                 ) { raw ->
-                    ZipOutputStream(raw.buffered()).use { zip ->
-                        val usedNames = mutableSetOf<String>()
-                        uris.forEachIndexed { index, uri ->
-                            val rawName = queryNameAndSize(uri).first
-                            val baseName = rawName.replace('\\', '/').substringAfterLast('/')
-                                .trim().take(160).ifBlank { "file_$index" }
-                                .let { if (it == "." || it == "..") "file_$index" else it }
-                            val dot = baseName.lastIndexOf('.')
-                            val stem = if (dot > 0) baseName.substring(0, dot) else baseName
-                            val ext = if (dot > 0) baseName.substring(dot) else ""
-                            var uniqueName = baseName
-                            var suffix = 1
-                            while (!usedNames.add(uniqueName.lowercase(Locale.ROOT))) {
-                                uniqueName = "$stem ($suffix)$ext"
-                                suffix++
-                            }
-                            zip.putNextEntry(ZipEntry(uniqueName))
-                            contentResolver.openInputStream(uri).use { input ->
-                                requireNotNull(input).copyTo(zip, DEFAULT_BUFFER_SIZE)
-                            }
-                            zip.closeEntry()
-                        }
-                    }
+                    ZipCreationJob.write(raw, uris, ::queryGuidedDisplayName,
+                        { contentResolver.openInputStream(it) }, ToolOutputNamePolicy::sanitize)
                 }
-            }
-            runOnUiThread {
-                result.onSuccess {
-                    if (isFinishing || isDestroyed) return@onSuccess
-                    if (isGuided) {
-                        fileResult = it
-                        busy = false
-                    } else {
-                        toast(local("ZIP saved", "تم حفظ ZIP"))
-                        finish()
-                    }
-                }.onFailure(::showError)
-            }
-        }.start()
+            },
+            onSuccess = {
+                if (isGuided) {
+                    fileResult = it
+                    busy = false
+                } else {
+                    toast(local("ZIP saved", "تم حفظ ZIP"))
+                    finish()
+                }
+            },
+        )
     }
 
     private fun unzip(uri: Uri) {
