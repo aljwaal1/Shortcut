@@ -92,6 +92,13 @@ class ToolActivity : AppCompatActivity() {
         updateGuidedInputs(if (tool == ToolId.ZIP_FILES) uris.distinct() else uris.take(1))
     }
 
+    private val appendGuidedFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (busy || tool != ToolId.ZIP_FILES || uris.isEmpty()) return@registerForActivityResult
+        val combined = (selectedInputs + uris).distinct()
+        // Selecting only files already in the list should not discard the previous result.
+        if (combined != selectedInputs) updateGuidedInputs(combined)
+    }
+
     private val saveGuidedText = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri == null) return@registerForActivityResult
         val value = resultText?.takeIf { it.isNotBlank() } ?: return@registerForActivityResult
@@ -228,6 +235,12 @@ class ToolActivity : AppCompatActivity() {
                             },
                             enabled = !busy, modifier = Modifier.fillMaxWidth(),
                         ) { androidx.compose.material3.Text(inputTitle) }
+                        if (tool == ToolId.ZIP_FILES && selectedInputs.isNotEmpty()) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = { if (!busy) appendGuidedFiles.launch(arrayOf("*/*")) },
+                                enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                            ) { androidx.compose.material3.Text(local("Add more files", "أضف ملفات أخرى")) }
+                        }
                         if (selectedInputs.isEmpty()) {
                             androidx.compose.material3.Text(when (tool) {
                                 ToolId.PDF_TEXT -> local(
