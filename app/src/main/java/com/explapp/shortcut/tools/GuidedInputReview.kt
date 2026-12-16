@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
@@ -83,7 +84,11 @@ internal fun <T : Any> GuidedInputReview(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        IconButton(onClick = { onRemove(item) }, enabled = !busy) {
+                        IconButton(
+                            onClick = { onRemove(item) },
+                            enabled = !busy,
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                        ) {
                             Icon(
                                 Icons.Default.Close,
                                 contentDescription = if (arabic) "إزالة $label" else "Remove $label",
