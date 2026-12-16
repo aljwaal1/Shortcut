@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val INPUT_REVIEW_PAGE_SIZE = 4
+private val inputNameDispatcher = Dispatchers.IO.limitedParallelism(4)
 private data class ReadName(val providerName: String?)
 
 /** Review selections before processing without pausing the UI to read provider metadata. */
@@ -51,12 +52,13 @@ internal fun <T : Any> GuidedInputReview(
             Text(
                 if (arabic) "الملفات المحددة (${items.size})" else "Selected files (${items.size})",
                 modifier = Modifier.padding(horizontal = 14.dp).semantics { heading() },
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             items.take(visibleCount).forEachIndexed { index, item ->
                 key(item) {
                     val readName by produceState<ReadName?>(null, item) {
-                        value = ReadName(withContext(Dispatchers.IO) {
+                        value = ReadName(withContext(inputNameDispatcher) {
                             try {
                                 readDisplayName(item)
                             } catch (cancelled: CancellationException) {
@@ -102,7 +104,8 @@ internal fun <T : Any> GuidedInputReview(
                     onClick = { visibleCount = minOf(visibleCount + INPUT_REVIEW_PAGE_SIZE, items.size) },
                     modifier = Modifier.padding(horizontal = 6.dp),
                 ) {
-                    Text(if (arabic) "عرض المزيد" else "Show more")
+                    val remaining = items.size - visibleCount
+                    Text(if (arabic) "عرض المزيد ($remaining متبقية)" else "Show more ($remaining remaining)")
                 }
             }
         }
